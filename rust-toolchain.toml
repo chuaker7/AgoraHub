@@ -1,0 +1,11 @@
+# 固定工具链版本，保证本地开发与 CI 产出完全一致。
+#
+# 注意区分两个概念：
+# - 本文件 = **具体用哪个版本**（CI 与开发机统一，可复现）
+# - Cargo.toml 的 rust-version = **MSRV 下限**（声明本项目最低需要什么编译器）
+#
+# MSRV 下限由依赖决定：sqlx 0.9 要求 Rust >= 1.94.0。
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

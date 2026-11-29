@@ -15,6 +15,39 @@
 
 ---
 
+## 🏗️ 仓库结构
+
+```
+AgoraHub/
+├── src/                    Rust 后端（lib + bin 双 target，单二进制产物）
+│   ├── main.rs             启动流程：配置 → 日志 → 连库 → 迁移 → 路由 → 监听
+│   ├── config.rs           配置解析（命令行 > 环境变量 > 默认值）
+│   ├── error.rs            统一错误类型与 HTTP 映射
+│   ├── state.rs            全局状态与事件广播类型
+│   ├── db/                 连接池（含 PRAGMA）与内嵌迁移
+│   ├── api/                HTTP 路由层（Phase 0：/healthz）
+│   └── mcp/                MCP 适配层（Phase 0 spike：rmcp 3.12 + axum 集成）
+├── migrations/             SQLx 迁移文件（内嵌进二进制）
+├── tests/                  端到端集成测试
+├── frontend/               前端工作台（Phase 3）
+└── docs/                   开发方案分析
+```
+
+### 本地运行
+
+```bash
+# 需要 Rust 1.94+（rust-toolchain.toml 钉 1.100.1）
+cargo build --release
+cargo test                                   # 单元 + 集成测试
+./target/release/agorahub --db ./agora.db --allowed-host localhost
+curl http://127.0.0.1:8080/healthz
+```
+
+> **MCP 端点有 Host 白名单**（rmcp 的 DNS rebinding 防护），公网部署必须用
+> `--allowed-host your.domain.com` 或 `AGORAHUB_ALLOWED_HOSTS` 配置，否则 MCP 请求一律 400。
+
+---
+
 ## 1. 核心痛点与设计哲学
 
 ### 1.1 解决什么问题？

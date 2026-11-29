@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  # 关键：全局开启离线模式。
+  # 这让 CI 本身就是"没有 DATABASE_URL 也能编译"的证明——
+  # 提交的 .sqlx/ 元数据一旦缺失或过期，编译会直接失败。
+  SQLX_OFFLINE: "true"
+
+jobs:
+  ci:
+    name: fmt / clippy / build / test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust (pinned by rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          components: rustfmt, clippy
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Install sqlx-cli
+        run: cargo install sqlx-cli --version 0.9.1 --no-default-features --features sqlite --locked
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (deny warnings)
+        run: cargo clippy --all-targets --all-features --locked -- -D warnings
+
+      # SQLX_OFFLINE=true 生效：证明提交的 .sqlx/ 元数据足以离线编译
+      - name: Build (release, size-optimised, offline SQL)
+        run: cargo build --release --locked
+
+      - name: Report binary size
+        run: |
+          SIZE=$(stat -c%s target/release/agorahub)
+          echo "release 产物：$((SIZE / 1024 / 1024)) MB ($SIZE 字节)"
+          if [ "$SIZE" -gt $((20 * 1024 * 1024)) ]; then
+            echo "::error::release 产物超过 20MB 预算"
+            exit 1
+          fi
+
+      # 统一使用默认 test profile：release profile 的 panic="abort" 会让
+      # catch_unwind 失效、破坏 #[should_panic] 测试。
+      - name: Tests
+        run: cargo test --locked
+
+      # 校验 sqlx 离线元数据与当前 Schema 一致。
+      # sqlx 0.9 的元数据是 .sqlx/ 目录（每个查询一个 JSON），不是单文件。
+      - name: Verify offline SQL metadata
+        env:
+          DATABASE_URL: sqlite://${{ runner.temp }}/sqlx-verify.db
+          SQLX_OFFLINE: "false"
+        run: |
+          rm -f "${RUNNER_TEMP}/sqlx-verify.db"
+          cargo sqlx database create
+          cargo sqlx migrate run
+          cargo sqlx prepare --check -- --all-targets --all-features

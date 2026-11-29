@@ -1,0 +1,73 @@
+[package]
+name = "agorahub"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+description = "AgoraHub — 人机混合协同的轻量级共享议事厅与任务编排中枢"
+license = "MIT"
+repository = "https://github.com/ChuakerLab/AgoraHub"
+publish = false
+
+# 双 target：产物仍是单个二进制，但 lib 供集成测试（tests/）依赖
+[lib]
+name = "agorahub"
+path = "src/lib.rs"
+
+[[bin]]
+name = "agorahub"
+path = "src/main.rs"
+
+[dependencies]
+# Web 框架与异步运行时
+axum = { version = "0.8", features = ["http2"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time"] }
+tower-http = { version = "0.7", features = ["trace"] }
+
+# 数据存储（SQLite，bundled 静态编译，WAL 模式）
+sqlx = { version = "0.9", features = [
+    "runtime-tokio",
+    "sqlite",
+    "macros",
+    "migrate",
+] }
+
+# MCP 协议实现（官方 Rust SDK，仅服务端特性，不引入 HTTP 客户端依赖）
+rmcp = { version = "3.12", features = ["transport-streamable-http-server"] }
+
+# 序列化 / 错误 / 日志 / ID
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+uuid = { version = "1", features = ["v7", "serde"] }
+
+[dev-dependencies]
+# 集成测试需要临时 SQLite 库
+tempfile = "3"
+# axum Router 的 oneshot 测试需要 tower::ServiceExt
+tower = { version = "0.5", features = ["util"] }
+
+# ------------------------------------------------------------------
+# 编译配置
+#
+# 交付用 release：opt-level="z" 优先压体积（对应设计文档 10-14MB 目标）
+# 自测用 release-fast：opt-level=3 优先保性能
+# ------------------------------------------------------------------
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[profile.release-fast]
+inherits = "release"
+opt-level = 3
+lto = "fat"
+panic = "abort"
+
+# 注意：测试统一使用默认 test profile（继承 dev），不要用 --release，
+# 因为 panic="abort" 会让 catch_unwind 失效、破坏 #[should_panic] 测试。
+[profile.test]
+opt-level = 0

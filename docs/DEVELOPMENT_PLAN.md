@@ -53,18 +53,60 @@
 - `rmcp` 对 2026-07-28 客户端自动走无状态；`with_legacy_session_mode(false)` 让**老客户端也走无状态**。
 - 无状态下服务端无法主动推送 notification → **这正是 AgoraHub 采用 piggyback 而非 MCP 推送的正确原因**，设计文档的选择在这里被协议现实反向验证了。
 
-### 1.2 待实机验证（沙箱无 Rust 工具链，以下 8 项必须在有 Rust 环境的机器上跑通才能进入对应阶段）
+### 1.2 待实机验证清单与实测结论
 
-| # | 待验证假设 | 阻塞阶段 |
-|---|---|---|
-| V1 | `rmcp` 3.12 的 `StreamableHttpService::serve_with_service` 工厂闭包能否从入参 `Request` 解析出 per-request 的 project 上下文 | Phase 2 |
-| V2 | `with_legacy_session_mode(false)` 下，仍发送 `initialize` 的老版 Claude Code / Cursor 是否能正常握手 | Phase 2 |
-| V3 | `axum` 0.8 的 `nest_service` 与 rmcp Tower 服务的路径冲突（rmcp 内部用 `GET /` 开 SSE 流） | Phase 2 |
-| V4 | `rmcp` 工具返回 `CallToolResult` 时注入 alerts 信封的实际写法（text content block 内嵌 JSON） | Phase 2 |
-| V5 | `sqlx` 0.9.1 + SQLite 异步 + WAL 下高并发写的 `SQLITE_BUSY` 实际表现与 `busy_timeout` 表现 | Phase 1 |
-| V6 | `cargo sqlx prepare` 在 CI 无本地库环境下的行为与元数据文件提交方式 | Phase 0 |
-| V7 | `rust-embed` 8.14 + axum 0.8 的静态资源路由（含 SPA fallback 与缓存头） | Phase 3 |
-| V8 | Tailwind CLI 独立运行时的 purge 扫描是否需要显式指定 `content` 路径 | Phase 3 |
+> **状态更新（2026-11-30）**：Phase 0 已完成 rmcp 集成 spike（`src/mcp/mod.rs` + `tests/integration.rs`），
+> **V1 / V3 已实测通过**，V6 已在 Phase 0 验证。V2 / V4 / V5 / V7 / V8 仍待验证。
+> 下表中"结论"列记录的是**已在真实 rmcp 3.12 / axum 0.8.9 上跑出来的结果**，不是推断。
+
+| # | 待验证假设 | 阻塞阶段 | 结论 |
+|---|---|---|---|
+| V1 | per-request 的 project 上下文能否抵达 MCP 工具处理器 | Phase 2 | ✅ **已验证可行，但实现方式与原设想不同**——见下方 §1.3 |
+| V2 | `with_legacy_session_mode(false)` 下，仍发送 `initialize` 的老版 Claude Code / Cursor 是否能正常握手 | Phase 2 | ⏳ 待验证（需真实老版本客户端） |
+| V3 | `axum` 0.8 的 `nest_service` 与 rmcp Tower 服务的路径冲突 | Phase 2 | ✅ **无冲突**。`nest_service("/mcp", service)` + `GET/POST /mcp` 实测正常 |
+| V4 | `rmcp` 工具返回 `CallToolResult` 时注入 alerts 信封的实际写法 | Phase 2 | ⏳ 待验证（spike 已确认 `CallToolResult::success(vec![ContentBlock::text(json)])` 可用） |
+| V5 | `sqlx` 0.9.1 + SQLite 异步 + WAL 下高并发写的 `SQLITE_BUSY` 实际表现 | Phase 1 | ⏳ 待验证（PRAGMA 已就位：`journal_mode=WAL` / `foreign_keys=ON` / `busy_timeout=5000`） |
+| V6 | `cargo sqlx prepare` 在 CI 无本地库环境下的行为与元数据提交方式 | Phase 0 | ✅ 已验证（见 §1.3） |
+| V7 | `rust-embed` 8.14 + axum 0.8 的静态资源路由 | Phase 3 | ⏳ 待验证 |
+| V8 | Tailwind CLI 独立运行时的 purge 扫描路径 | Phase 3 | ⏳ 待验证 |
+
+### 1.3 Phase 0 spike 的三个关键实测结论
+
+> 这三条是**读源码 + 跑通端到端调用**才得到的，纠正了本文档初稿中的错误设想。
+
+**结论一：per-request 上下文走 `extensions`，不走 `ServiceFactory` 闭包。**
+
+初稿设想"在 rmcp 的 `ServiceFactory` 闭包内解析入参 `Request`"——**这是错的**。
+rmcp 3.12 的工厂签名是 `Fn() -> Result<S, io::Error>`，**根本拿不到 Request**。
+
+真实链路（逐行核对 rmcp 3.12 源码）：
+
+```
+axum 中间件
+  → 写入 HTTP request 的 extensions
+  → rmcp handle() 拆出 http::request::Parts，注入 JSON-RPC 请求的 extensions   (tower.rs:2219)
+  → 构造 RequestContext 时 std::mem::swap(&mut extensions, request.extensions_mut())
+                                                                          (service.rs:1661)
+  → 工具处理器：ctx.extensions.get::<http::request::Parts>()
+                 → .extensions.get::<ProjectCtx>()
+```
+
+**结论二：MCP 2026-07-28 的客户端必须自带 `params._meta` 信封。**
+
+无 `initialize` 握手的代价是：**每个请求都要自带协议版本与客户端能力**。
+服务端校验 `params._meta` 中的 `io.modelcontextprotocol/protocolVersion` 与
+`io.modelcontextprotocol/clientCapabilities`，缺失即返回 `-32602 Invalid params`。
+
+同时必需三个请求头（SEP-2243）：`MCP-Protocol-Version`、`Mcp-Method`、`Mcp-Name`。
+
+> **对 AgoraHub 的影响**：`agent-guide`（§7.4）必须把这些头和 `_meta` 写进 curl 模板，
+> 否则"零配置链接接入"的 Agent 第一次调用就会失败。这是设计文档未覆盖的。
+
+**结论三：MCP 端点受 Host 头白名单保护（DNS rebinding 防护），公网部署必须配置。**
+
+rmcp 默认只接受 `Host: localhost|127.0.0.1|::1`，其他一律 **400 Bad Request**。
+AgoraHub 是要公网部署的，因此 `--allowed-host` / `AGORAHUB_ALLOWED_HOSTS` 是**必配项**，
+不是可选项。已落地为 `Config::allowed_hosts`。
 
 ---
 
@@ -102,13 +144,20 @@
 
 **决策：sqlx 0.9**。核心理由是异步契合度与编译期 SQL 校验——租约锁的正确性完全依赖"UPDATE 影响行数 == 1"这个语义，编译期能校验参数类型/列名，极大降低这一关键路径的出错率。
 
-**代价与对策**：CI 流水线必须包含 `cargo sqlx prepare --check`（比对 `sqlx-data.json`），否则任何 SQL 改动都会让 CI 因"无法连接数据库"而失败。
+**代价与对策**：CI 流水线必须包含 `cargo sqlx prepare --check`，否则任何 SQL 改动都会让 CI 因"无法连接数据库"而失败。
+
+> **sqlx 0.9 的重要变化（Phase 0 实测）**：离线元数据不再是单个 `sqlx-data.json`，
+> 而是 **`.sqlx/` 目录**（每个编译期查询一个 JSON 文件，文件名是查询的哈希）。
+> 该目录**必须提交到版本控制**，CI 才能离线编译。
+> 另外 CI 应全局设置 `SQLX_OFFLINE=true`——这让 CI 本身成为"没有 DATABASE_URL 也能编译"的证明。
 
 ### 3.2 MCP 实现：**rmcp 3.12 无状态模式**（决策）· 备选手写协议 / rmcp 有状态
 
 - **否决手写协议**：MCP 规范在 2026 年高频演进，手写等于自担合规风险，且 `rmcp` 已是官方 SDK。
 - **否决有状态模式**：AgoraHub 的全部状态本就在 SQLite，进程内 session map 是**负担而非资产**。无状态还带来三个实打实的好处：① 可放在反向代理后做轮询，无需粘性会话；② 进程重启不丢 Agent 会话；③ 天然契合单二进制部署。
 - **锁版本**：`rmcp = "3.12"`，并提交 `Cargo.lock`。3.x 有破坏性变更，且 **2026-11-12 / 11-17 / 11-26 三周连发 3.10 / 3.11 / 3.12**——这个频率意味着"照着博客教程写"必然踩坑。rmcp 的 API 变动应**隔离在一个适配层**（`src/mcp/factory.rs`），不让破坏性变更扩散到 service 层；升级 rmcp 时只需改这一个文件。
+- **配置只能用构造器**（Phase 0 实测）：`StreamableHttpServerConfig` 标记为 `#[non_exhaustive]`，**不允许结构体字面量**，必须用 `.with_json_response(true)` / `.with_legacy_session_mode(false)` / `.with_allowed_hosts([...])` 这类链式方法。
+- **无状态会话管理器**：`NeverSessionManager::default()`（`rmcp::transport::streamable_http_server::session::never::NeverSessionManager`）。
 
 ### 3.3 前端：**Preact + TypeScript + esbuild + 构建期 Tailwind CLI**（决策）· 备选 Alpine.js 零构建
 
@@ -326,7 +375,7 @@ WHERE id = ? AND status = 'READY' AND project_id = ?;
 AgoraHub/
 ├── Cargo.toml                  # 双 target: lib + bin
 ├── Cargo.lock                  # 必须提交，锁死 rmcp/sqlx 版本
-├── sqlx-data.json              # 离线 SQL 元数据，CI 用 --check 比对
+├── .sqlx/                      # sqlx 0.9 离线元数据目录（每个查询一个 JSON），必须提交
 ├── migrations/                 # sqlx::migrate! 迁移文件
 ├── .github/workflows/ci.yml    # fmt / clippy / test / sqlx-prepare-check
 ├── src/
@@ -472,8 +521,19 @@ Agent post_message(need_human=true)
 | 鉴权 | `Authorization: Bearer <project_token>` 优先；query `?token=` 兜底（供 curl 型 Agent） |
 | 项目定位 | query `?project_id=<uuid>` 或 header `X-Agora-Project` |
 | 协议 | MCP 2026-07-28（无状态） |
+| **必需请求头** | `MCP-Protocol-Version: 2026-07-28`、`Mcp-Method: tools/call`、`Mcp-Name: <tool>` |
+| **必需 `_meta`** | `params._meta` 内含 `io.modelcontextprotocol/protocolVersion` 与 `io.modelcontextprotocol/clientCapabilities` |
+| **Host 白名单** | `Config::allowed_hosts`（`--allowed-host` / `AGORAHUB_ALLOWED_HOSTS`），默认仅回环地址 |
 
-> 单挂载点的实现方式：在 rmcp 的 `ServiceFactory` 闭包内解析入参 `Request` 的 query/header，查出 project 与 token，构造带 project 上下文的 server 实例。**该闭包每请求执行一次**（无状态的直接体现），因此天然可以安全地做 DB 查询。
+> **单挂载点的实现方式（已实测，Phase 0 spike 验证）**：
+>
+> 1. axum 中间件解析 `project_id` / `agent` / token，写入 **HTTP request 的 extensions**；
+> 2. rmcp 把它拆出的 `http::request::Parts` 注入 JSON-RPC 请求的 extensions；
+> 3. `RequestContext.extensions` 携带这份 `Parts`；
+> 4. 工具处理器经 `ctx.extensions.get::<http::request::Parts>()` → `.extensions.get::<ProjectCtx>()` 取回上下文。
+>
+> 注意 rmcp 的 `ServiceFactory` 闭包签名是 `Fn() -> Result<S, io::Error>`，**拿不到 Request**，
+> 不要试图在那里做 per-request 解析。完整说明见 §1.3 结论一。
 
 > **安全提醒**：query 传 token 会让它落入反向代理与 Web 服务器的访问日志。若对日志留存敏感，请只走 `Authorization` 头；query 形式仅作为"零配置 curl Agent"的兜底，并建议生产环境关闭 access log 或对 `?token=` 做脱敏。
 
@@ -545,15 +605,17 @@ Agent post_message(need_human=true)
 
 ## 8. 里程碑与验收标准
 
-### Phase 0 — 工程基座（设计文档缺失，建议新增）｜2-3 天
+### Phase 0 — 工程基座（设计文档缺失，建议新增）｜2-3 天　✅ **已交付**
 
 **目标**：把编译与验证链路打通，让后续每个阶段的改动都能被自动验证。
 
 **交付物**
-- `Cargo.toml`（lib + bin 双 target）、`Cargo.lock`、`rust-toolchain.toml`（钉 **1.94+**）
-- `migrations/0001_init.sql`（§4 修订后的完整 DDL）+ `sqlx-data.json`
-- `.github/workflows/ci.yml`：`cargo fmt --check` → `cargo clippy -- -D warnings` → `cargo sqlx prepare --check` → `cargo test`
+- `Cargo.toml`（lib + bin 双 target、双 profile）、`Cargo.lock`、`rust-toolchain.toml`
+- `migrations/0001_init.sql`（§4 修订后的完整 DDL）+ `.sqlx/`（离线元数据目录，必须提交）
+- `.github/workflows/ci.yml`：`cargo fmt --check` → `cargo clippy -- -D warnings` → `cargo sqlx prepare --check` → `cargo test` → 体积预算
 - `src/config.rs` / `src/error.rs` / `src/state.rs` / `src/db/pool.rs`（含全部 PRAGMA）
+- `src/api/health.rs`（`/healthz`）、`src/mcp/mod.rs`（**rmcp 集成 spike**）、`tests/integration.rs`（端到端）
+- `scripts/phase0-verify.sh`（本地一键复跑全部门禁）
 
 **验收标准**
 1. `cargo build --release` 通过，产物 < 20 MB（`opt-level="z"`）。
@@ -562,6 +624,24 @@ Agent post_message(need_human=true)
 4. `cargo clippy -- -D warnings` 零告警。
 
 **风险**：V6（sqlx 离线元数据行为）未验证则此阶段阻塞。
+
+**Phase 0 实际产出与踩坑记录**
+
+| 项 | 结果 |
+|---|---|
+| 工具链 | Rust **1.100.1**（`rust-toolchain.toml` 钉版本，`Cargo.toml` 的 `rust-version = "1.94"` 声明 MSRV 下限） |
+| 依赖版本 | `rmcp` 3.12.0 / `axum` 0.8.9 / `sqlx` 0.9.1 / `tokio` 1.54.1 —— 与 §1.1 预测**完全一致** |
+| 测试 | 20 个（15 单元 + 5 集成），含一条**真实 MCP `tools/call` 端到端测试** |
+| V1 / V3 / V6 | ✅ 实测通过，结论见 §1.3 |
+
+**踩坑记录（供后续阶段避坑）**
+
+1. **SQLite 迁移文件里不能用 `#` 注释** —— 只能用 `--`。初稿误用了 shell 风格 `#`，迁移直接报 `unrecognized token: "#"`。**这是会让整个迁移静默失败的坑**。
+2. **`StreamableHttpServerConfig` 是 `#[non_exhaustive]`** —— 结构体字面量编译不过，必须用链式构造器（§3.2）。
+3. **MCP 2026-07-28 请求必须带 `params._meta` + 三个标准头** —— 否则 400。详见 §1.3 结论二。
+4. **MCP 端点有 Host 白名单** —— 公网部署必须配 `--allowed-host`，否则一律 400（§1.3 结论三）。
+5. **`Router` 的状态类型要显式标注** —— `fn router(...) -> Router` 等于 `Router<()>`，会把 `.with_state()` 的结果窄化回去，导致 `merge` 类型不匹配。跨模块 `merge` 时返回类型要写 `Router<AppState>`。
+6. **沙箱环境注意**：`/workspace` 是 NFS，`cargo` 的海量小文件 I/O 在上面极慢（首轮构建 3 分半只推进 75 个 crate）。**必须把 `CARGO_HOME` 与 `CARGO_TARGET_DIR` 指向本地盘**，否则构建时间翻数倍。
 
 ---
 
@@ -698,7 +778,7 @@ Agent post_message(need_human=true)
 |---|---|---|---|---|---|
 | R1 | SQLite 单写者导致并发写入 `SQLITE_BUSY` | 中 | 高 | 读写分离 + `busy_timeout=5000` + 写连接串行化（§5.3） | 压测中出现 SQLITE_BUSY 日志 |
 | R2 | rmcp 3.x API 快速演进导致编译中断 | 高 | 中 | 锁 `Cargo.lock`；所有 rmcp API 收敛在 `src/mcp/` 适配层 | rmcp 发布新 minor 时的构建失败 |
-| R3 | sqlx 编译期校验依赖离线元数据，CI 反复失败 | 高 | 中 | CI 强制 `cargo sqlx prepare --check`；`sqlx-data.json` 随迁移一起提交 | CI 报 "DATABASE_URL not set" |
+| R3 | sqlx 编译期校验依赖离线元数据，CI 反复失败 | 高 | 中 | CI 强制 `cargo sqlx prepare --check`；`.sqlx/` 目录随迁移一起提交；CI 全局 `SQLX_OFFLINE=true` | CI 报 "DATABASE_URL not set" |
 | R4 | MCP 协议无状态化与老客户端兼容性 | 中 | 中 | `with_legacy_session_mode(false)` + 真实客户端回归测试（Phase 2 验收 4） | 老客户端报 initialize 失败 |
 | R5 | 租约冻结/恢复的时钟语义出错，导致任务被提前回收或永不回收 | 中 | 高 | 服务端单调时钟；租约时长判定用 `Instant`；单测用可注入时钟 | 长任务被无故重置，或租约过期不回收 |
 | R6 | 动态追加任务形成环，DAG 永久 BLOCKED | 中 | 中 | 写入时可达性检查；READY 计算对不存在的前置容错 | 任务停在 BLOCKED 且前置均已 DONE |
@@ -742,4 +822,19 @@ Agent post_message(need_human=true)
 
 ---
 
-> **下一步**：本文档已就绪。建议先做两件事——① 用 1-2 天做 rmcp API 探针（验证 §1.2 的 V1-V4），这是全项目最大的不确定性来源；② 把 §4 的修订后 DDL 落成 `migrations/0001_init.sql` 并跑通 Phase 0 的 CI。之后再进入 Phase 1 实现。
+> **下一步（2026-11-30 更新）**
+>
+> Phase 0 已交付，rmcp 集成 spike 已跑通（V1 / V3 / V6 实测通过）。接下来的顺序：
+>
+> 1. **Phase 1 — 核心引擎**：落地 `domain/` + `repo/` + `service/` 三层，实现章程版本递增、
+>    DAG 解锁（含环检测）、租约锁（抢占/心跳/回收/冻结）。验收重点是**并发抢占测试**
+>    （§8 Phase 1 验收标准 1-5）。
+> 2. **Phase 1 扩充 `.sqlx/` 元数据**：Phase 0 已用一条 `sqlx::query!` 编译期校验查询
+>    打通了离线元数据链路（`.sqlx/` 目录已就位并提交）。Phase 1 的 `repo/` 层应统一使用
+>    编译期校验宏，届时 `cargo sqlx prepare` 会自动扩充元数据目录。
+>    注意：sqlx 0.9 的元数据是**目录**而非单文件，与旧版教程不同。
+> 3. **Phase 2 — MCP Server**：把 spike 的 `whoami` 工具替换为 6 个正式工具 + 4 个 Resource，
+>    补上 `alerts` 信封（V4），并用真实 Claude Code / Cursor 做老客户端兼容回归（V2）。
+>
+> **开工前必读**：§1.3 的三条实测结论（尤其 `_meta` 信封与 Host 白名单）——
+> 它们直接决定 `agent-guide` 的 curl 模板长什么样，而设计文档完全没有覆盖这部分。
