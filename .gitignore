@@ -1,0 +1,30 @@
+# Rust / Cargo
+/target
+**/*.rs.bk
+Cargo.lock.orig
+
+# 编译产物与二进制
+*.pdb
+*.exe
+/dist
+
+# 数据库（AgoraHub 使用 SQLite 内嵌存储）
+*.db
+*.db-shm
+*.db-wal
+/data
+
+# 环境变量与密钥
+.env
+.env.*
+!.env.example
+
+# 日志
+*.log
+/logs
+
+# 编辑器与系统文件
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
