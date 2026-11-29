@@ -2,6 +2,8 @@
 
 > **项目定位**：面向人机混合协同（Human-Agent Collaborative Workspace）的轻量级共享议事厅与任务编排中枢。取意自古希腊公共议事广场（Agora），将异构、独立运行的多个 AI Agent 抽象为同一项目下的“虚拟 Sub-Agent”，通过统一项目链接实现**章程共治、上下文共享、串并行 DAG 任务自动编排、防冲突互斥锁与人机多线程会话**。
 
+**仓库地址**：https://github.com/ChuakerLab/AgoraHub
+
 ## 📑 文档索引
 
 | 文档 | 内容 |
