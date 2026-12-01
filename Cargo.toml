@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.94"
 description = "AgoraHub — 人机混合协同的轻量级共享议事厅与任务编排中枢"
 license = "MIT"
-repository = "https://github.com/ChuakerLab/AgoraHub"
+repository = "https://github.com/cuakerlab/AgoraHub"
 publish = false
 
 # 双 target：产物仍是单个二进制，但 lib 供集成测试（tests/）依赖
