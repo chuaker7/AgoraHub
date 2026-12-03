@@ -1,0 +1,416 @@
+/* ==========================================================================
+   AgoraHub Design Tokens
+   视觉语言参考 cindy.cn：Ink / Cream 双色编辑排版 + 红色单强调 + Geist Mono 微标签
+   --------------------------------------------------------------------------
+   原则
+   1. 颜色只承担语义，不做装饰。红 = 人类介入 / 紧急 / 主操作；蓝 = Agent 活动；
+      墨与米色构成全部底色。
+   2. 圆角近乎为零：面板、按钮、卡片都是直角；只有聊天气泡、输入框允许 2–8px。
+   3. 层级靠 1px 细线 + 表面色差表达，不靠阴影。阴影只给浮层（toast / popover）。
+   4. 小号文字一律等宽 + 大写 + 字距，这是整套视觉的"仪表盘感"来源。
+   ========================================================================== */
+
+:root {
+  color-scheme: light;
+
+  /* ---- 基础色板（与 cindy.cn 同源） ---------------------------------- */
+  --ink: #0f0e15;          /* 最深墨色 */
+  --ink-2: #16151e;
+  --ink-3: #201f2a;
+  --cream: #f3ede2;        /* 米色正文/深色底上的前景 */
+  --cream-2: #eae2d2;
+  --paper: #faf6ee;
+  --red: #f43d3f;          /* 品牌红：只用于填充、圆点、强调条 */
+  --red-deep: #cf2b30;
+  --blue: #a9c6e8;         /* 冷色辅助：Agent 活动、数据 */
+
+  /* ---- 语义表面（默认 light） ---------------------------------------- */
+  --bg: #f6f6f1;           /* 工作台底色 */
+  --panel: #fafaf6;        /* 主面板（比底色亮一档，形成焦点） */
+  --panel-2: #edeee8;      /* 侧栏 / 状态栏 */
+  --card: #fffffc;         /* 卡片、编辑纸面 */
+  --fg: #202220;           /* 正文 */
+  --fg-strong: #14131b;    /* 标题 */
+  --muted: #62645f;        /* 次要文字（5.5:1，AA） */
+  --muted-2: #8a8c86;      /* 弱化文字，只用于非关键信息 */
+  --line: rgba(40, 45, 39, 0.13);
+  --line-strong: rgba(40, 45, 39, 0.26);
+  --active: rgba(105, 108, 98, 0.13);
+  --accent: var(--red);
+  --accent-text: #bf262b;  /* 浅底上的小红字（5.5:1，AA） */
+  --accent-ink: var(--ink);/* 红色填充上的前景（5.1:1，AA） */
+  --info: #4f7aa6;
+  --info-text: #3f6b96;    /* 浅底上的小蓝字（5.2:1，AA） */
+
+  /* ---- 字体 ---------------------------------------------------------- */
+  --font-sans: "Geist", "Helvetica Neue", Arial, "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas,
+    monospace;
+  --font-display: "Anton", "Arial Narrow", "PingFang SC", sans-serif;
+  --font-cjk: -apple-system, BlinkMacSystemFont, "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+
+  /* ---- 字号（App 密度，非营销页） ------------------------------------ */
+  --fs-9: 9px;
+  --fs-10: 10px;
+  --fs-11: 11px;
+  --fs-12: 12px;
+  --fs-13: 13px;
+  --fs-14: 14px;
+  --fs-15: 15px;
+  --fs-16: 16px;
+  --fs-18: 18px;
+  --fs-20: 20px;
+  --fs-24: 24px;
+  --fs-28: 28px;
+  --fs-34: 34px;
+  --fs-44: 44px;
+  --fs-54: 54px;
+
+  /* ---- 间距（4px 基准；128 给营销页 section） ------------------------ */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-8: 32px;
+  --sp-10: 40px;
+  --sp-12: 48px;
+  --sp-16: 64px;
+  --sp-20: 80px;
+  --sp-32: 128px;
+
+  /* ---- 圆角（编辑部风格：直角为主） ---------------------------------- */
+  --r-0: 0px;
+  --r-xs: 2px;
+  --r-sm: 4px;
+  --r-md: 8px;
+  --r-round: 999px;
+
+  /* ---- 动效 ---------------------------------------------------------- */
+  --ease: cubic-bezier(0.2, 0.6, 0.2, 1);
+  --dur-1: 120ms;
+  --dur-2: 180ms;
+  --dur-3: 320ms;
+
+  /* ---- 布局 ---------------------------------------------------------- */
+  --container: 1240px;
+  --topbar-h: 58px;
+  --statusbar-h: 30px;
+
+  /* ---- 阴影与光 ------------------------------------------------------ */
+  --shadow-pop: 0 2px 4px rgba(0, 0, 0, 0.08), 0 10px 30px rgba(0, 0, 0, 0.1);
+  --glow: radial-gradient(
+    70% 55% at 72% 0%,
+    rgba(244, 61, 63, 0.1),
+    rgba(244, 61, 63, 0) 70%
+  );
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg: #14141a;
+  --panel: #18191d;
+  --panel-2: #16171c;
+  --card: #25262c;
+  --fg: #faf9f6;
+  --fg-strong: #ffffff;
+  --muted: #9a98a3;        /* 6.2:1，AA */
+  --muted-2: #6f6d78;
+  --line: rgba(248, 247, 243, 0.16);
+  --line-strong: rgba(248, 247, 243, 0.34);
+  --active: rgba(240, 241, 245, 0.14);
+  --accent-text: #f43d3f;  /* 深底上品牌红 4.9:1，AA */
+  --accent-ink: var(--ink);
+  --info: #8fb3d9;
+  --info-text: #a9c6e8;
+}
+
+/* ==========================================================================
+   Base
+   ========================================================================== */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-sans);
+  font-size: var(--fs-13);
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+h1,
+h2,
+h3,
+h4,
+p,
+ul,
+ol,
+figure {
+  margin: 0;
+}
+
+ul,
+ol {
+  padding: 0;
+  list-style: none;
+}
+
+a {
+  color: inherit;
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+  background: none;
+  border: 0;
+  padding: 0;
+}
+
+::selection {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* 细线滚动条：与 1px 分隔线同一套语言 */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: var(--line-strong);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* ==========================================================================
+   Utilities
+   ========================================================================== */
+
+.mono {
+  font-family: var(--font-mono);
+  font-size: var(--fs-10);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.eyebrow {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  font-family: var(--font-mono);
+  font-size: var(--fs-10);
+  font-weight: 500;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--accent-text);
+}
+
+.eyebrow .idx {
+  color: var(--muted-2);
+  letter-spacing: 0.08em;
+}
+
+.rule {
+  height: 1px;
+  border: 0;
+  background: var(--line);
+}
+
+/* 方块按钮：0 圆角 + 大写小字 + 红色主操作 */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+  height: 34px;
+  padding: 0 14px;
+  border: 1px solid transparent;
+  border-radius: var(--r-0);
+  font-family: var(--font-sans);
+  font-size: var(--fs-12);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  transition: background var(--dur-1) var(--ease),
+    color var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease);
+}
+
+.btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+.btn-primary:hover {
+  background: var(--fg-strong);
+  border-color: var(--fg-strong);
+  color: var(--cream);
+}
+
+.btn-line {
+  border-color: var(--line-strong);
+  color: var(--fg);
+}
+
+.btn-line:hover {
+  border-color: var(--fg);
+  background: var(--active);
+}
+
+.btn-ghost {
+  color: var(--muted);
+}
+
+.btn-ghost:hover {
+  color: var(--fg);
+  background: var(--active);
+}
+
+.btn-sm {
+  height: 26px;
+  padding: 0 9px;
+  font-size: var(--fs-11);
+}
+
+.btn[disabled] {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+/* 等宽描边标签 */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-xs);
+  font-family: var(--font-mono);
+  font-size: var(--fs-10);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.chip-accent {
+  color: var(--accent-text);
+  border-color: color-mix(in srgb, var(--accent) 48%, transparent);
+}
+
+.chip-info {
+  color: var(--info-text);
+  border-color: color-mix(in srgb, var(--info) 48%, transparent);
+}
+
+/* 状态圆点：形状 + 颜色双编码，不依赖颜色单一通道 */
+.status {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--muted-2);
+}
+
+.status-ready {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--accent-text);
+}
+
+.status-locked {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--info);
+}
+
+.status-running {
+  background: var(--info);
+}
+
+.status-waiting {
+  background: var(--accent);
+  animation: pulse 1.8s var(--ease) infinite;
+}
+
+.status-done {
+  background: var(--muted-2);
+}
+
+.status-blocked {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--line-strong);
+}
+
+.status-failed {
+  background: var(--red-deep);
+}
+
+@keyframes pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(244, 61, 63, 0.35);
+  }
+  50% {
+    box-shadow: 0 0 0 4px rgba(244, 61, 63, 0);
+  }
+}
+
+@keyframes flash {
+  0% {
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+  }
+  100% {
+    background: transparent;
+  }
+}
+
+/* 无障碍：尊重系统的减少动效设置 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
