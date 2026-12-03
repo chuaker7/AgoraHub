@@ -1,13 +1,66 @@
-//! HTTP 鉴权辅助：Admin 令牌与跨项目隔离校验。
+//! HTTP 鉴权辅助：Admin 令牌（Header / HttpOnly Cookie 登录）与跨项目隔离校验。
 
-use axum::http::HeaderMap;
-use axum::http::header::{AUTHORIZATION, COOKIE};
+use axum::Json;
+use axum::extract::State;
+use axum::http::header::{AUTHORIZATION, COOKIE, SET_COOKIE};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use serde::Deserialize;
+use serde_json::{Value, json};
 
 use crate::domain::Project;
 use crate::error::{AppError, AppResult};
 use crate::repo::task_repo;
 use crate::service::charter;
 use crate::state::AppState;
+
+#[derive(Deserialize)]
+pub struct LoginReq {
+    pub token: String,
+}
+
+/// `POST /api/auth/login` — 校验 admin_token 并写入 HttpOnly Cookie。
+pub async fn login(
+    State(state): State<AppState>,
+    Json(req): Json<LoginReq>,
+) -> AppResult<Response> {
+    if req.token.trim() != state.config.admin_token {
+        return Err(AppError::Unauthorized("管理端令牌不正确".into()));
+    }
+
+    let cookie_val = format!(
+        "agora_admin={}; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800",
+        state.config.admin_token
+    );
+    let mut resp = (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "data": { "authenticated": true } })),
+    )
+        .into_response();
+    if let Ok(hv) = HeaderValue::from_str(&cookie_val) {
+        resp.headers_mut().insert(SET_COOKIE, hv);
+    }
+    Ok(resp)
+}
+
+/// `POST /api/auth/logout` — 清除管理端 Cookie。
+pub async fn logout() -> Response {
+    let mut resp = (StatusCode::OK, Json(json!({ "ok": true }))).into_response();
+    resp.headers_mut().insert(
+        SET_COOKIE,
+        HeaderValue::from_static("agora_admin=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0"),
+    );
+    resp
+}
+
+/// `GET /api/auth/me` — 检查当前会话是否已登录。
+pub async fn me(State(state): State<AppState>, headers: HeaderMap) -> AppResult<Json<Value>> {
+    require_admin(&headers, &state)?;
+    Ok(Json(json!({
+        "ok": true,
+        "data": { "authenticated": true }
+    })))
+}
 
 /// 从请求头（`Authorization: Bearer <token>` 或 `Cookie: agora_admin=<token>`）校验管理员身份。
 pub fn require_admin(headers: &HeaderMap, state: &AppState) -> AppResult<()> {

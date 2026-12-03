@@ -90,6 +90,17 @@ pub enum ServerEvent {
     CharterUpdated { project_id: String, version: i64 },
 }
 
+impl ServerEvent {
+    /// 返回事件所属项目 ID，用于按项目严格隔离 SSE 订阅流。
+    pub fn project_id(&self) -> &str {
+        match self {
+            ServerEvent::TaskUpdated { project_id, .. }
+            | ServerEvent::MessagePosted { project_id, .. }
+            | ServerEvent::CharterUpdated { project_id, .. } => project_id,
+        }
+    }
+}
+
 /// 全局共享状态。克隆代价低（内部均为 Arc / 可克隆句柄）。
 #[derive(Clone)]
 pub struct AppState {

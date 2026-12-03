@@ -21,6 +21,7 @@ path = "src/main.rs"
 # Web 框架与异步运行时
 axum = { version = "0.8", features = ["http2"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
 tower-http = { version = "0.7", features = ["trace"] }
 
 # 数据存储（SQLite，bundled 静态编译，WAL 模式）

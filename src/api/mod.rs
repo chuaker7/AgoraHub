@@ -5,6 +5,7 @@
 pub mod agent_guide;
 pub mod agent_rest;
 pub mod auth;
+pub mod events;
 pub mod health;
 pub mod messages;
 pub mod projects;
@@ -22,6 +23,10 @@ pub fn router(state: AppState) -> Router {
 
     Router::new()
         .route("/healthz", get(health::healthz))
+        // 管理端会话登录
+        .route("/api/auth/login", post(auth::login))
+        .route("/api/auth/logout", post(auth::logout))
+        .route("/api/auth/me", get(auth::me))
         // 管理端项目与章程接口
         .route(
             "/api/projects",
@@ -50,7 +55,8 @@ pub fn router(state: AppState) -> Router {
             "/api/projects/{id}/messages",
             get(messages::list_messages).post(messages::post_message),
         )
-        // 自描述 Markdown 指南入口
+        // SSE 实时事件流与自描述 Markdown 指南入口
+        .route("/p/{project_id}/events", get(events::project_events))
         .route(
             "/p/{project_id}/agent-guide",
             get(agent_guide::project_guide),
@@ -81,6 +87,7 @@ pub fn router(state: AppState) -> Router {
             post(agent_rest::submit_result),
         )
         .merge(mcp_routes)
+        .merge(crate::web::router())
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }

@@ -14,6 +14,7 @@ pub mod mcp;
 pub mod repo;
 pub mod service;
 pub mod state;
+pub mod web;
 
 pub use config::Config;
 pub use error::{AppError, AppResult};

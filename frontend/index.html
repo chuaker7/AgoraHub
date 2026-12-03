@@ -1,0 +1,568 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AgoraHub — 多模型协同工作台</title>
+  <link rel="stylesheet" href="/assets/tokens.css" />
+  <style>
+    html, body { height: 100%; overflow: hidden; }
+    .app {
+      display: grid;
+      grid-template-rows: var(--topbar-h) 1fr var(--statusbar-h);
+      height: 100vh;
+      background: var(--bg);
+    }
+
+    /* ---- Login Gate ---- */
+    .login-gate {
+      position: fixed;
+      inset: 0;
+      background: var(--bg);
+      z-index: 60;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: var(--sp-4);
+    }
+    .login-gate.open { display: flex; }
+    .login-box {
+      width: 420px;
+      max-width: 100%;
+      background: var(--card);
+      border: 1px solid var(--line-strong);
+      padding: var(--sp-6);
+      display: flex;
+      flex-direction: column;
+      gap: var(--sp-4);
+    }
+
+    /* ---- Topbar ---- */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 var(--sp-4);
+      background: var(--panel);
+      border-bottom: 1px solid var(--line);
+      gap: var(--sp-3);
+    }
+    .brand { display: flex; align-items: center; gap: var(--sp-3); min-width: 0; }
+    .brand-mark {
+      display: inline-flex; align-items: center; gap: 8px;
+      font-family: var(--font-mono); font-size: var(--fs-12);
+      font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase;
+      color: var(--fg-strong); cursor: pointer;
+    }
+    .brand-dot { width: 8px; height: 8px; background: var(--accent); }
+    .divider-v { width: 1px; height: 20px; background: var(--line); }
+    .project-select {
+      height: 30px; padding: 0 10px;
+      background: var(--card); border: 1px solid var(--line-strong);
+      font-size: var(--fs-13); font-weight: 600; color: var(--fg-strong);
+      outline: none; max-width: 240px; cursor: pointer;
+    }
+    .topbar-actions { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
+
+    /* ---- Lobby View ---- */
+    .lobby-view { display: none; overflow-y: auto; padding: var(--sp-8) var(--sp-6); background: var(--bg); }
+    .lobby-view.active { display: block; }
+    .lobby-inner { max-width: var(--container); margin: 0 auto; }
+    .lobby-head {
+      display: flex; align-items: flex-end; justify-content: space-between;
+      padding-bottom: var(--sp-4); border-bottom: 1px solid var(--line-strong);
+      margin-bottom: var(--sp-6); gap: var(--sp-4); flex-wrap: wrap;
+    }
+    .lobby-grid {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: var(--sp-4);
+    }
+    .project-card {
+      background: var(--card); border: 1px solid var(--line-strong);
+      padding: var(--sp-4); display: flex; flex-direction: column; gap: var(--sp-3);
+      transition: border-color var(--dur-1) var(--ease);
+    }
+    .project-card:hover { border-color: var(--fg-strong); }
+    .project-card.current { box-shadow: inset 3px 0 0 var(--accent); }
+    .project-card-top { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); }
+    .project-card-title { font-size: var(--fs-16); font-weight: 700; color: var(--fg-strong); }
+    .project-card-meta {
+      font-family: var(--font-mono); font-size: var(--fs-10); color: var(--muted);
+      background: var(--panel-2); border: 1px solid var(--line); padding: 6px 8px; word-break: break-all;
+    }
+    .project-card-foot {
+      display: flex; align-items: center; justify-content: space-between;
+      padding-top: var(--sp-2); border-top: 1px solid var(--line); gap: var(--sp-2);
+    }
+
+    /* ---- Main 3-Column Workspace ---- */
+    .workspace {
+      display: none; grid-template-columns: 300px 1fr 340px;
+      min-height: 0; position: relative; transition: grid-template-columns var(--dur-2) var(--ease);
+    }
+    .workspace.active { display: grid; }
+    .workspace.charter-collapsed { grid-template-columns: 42px 1fr 340px; }
+    .pane { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+    .pane-left { background: var(--panel-2); border-right: 1px solid var(--line); }
+    .pane-center { background: var(--bg); position: relative; overflow: hidden; }
+    .pane-right { background: var(--panel); border-left: 1px solid var(--line); }
+    .pane-head {
+      display: flex; align-items: center; justify-content: space-between;
+      height: 40px; padding: 0 var(--sp-3); border-bottom: 1px solid var(--line); flex: none; gap: var(--sp-2);
+    }
+    .pane-body { flex: 1; min-height: 0; overflow-y: auto; padding: var(--sp-3); }
+
+    .charter-collapsed .pane-left .charter-content,
+    .charter-collapsed .pane-left .charter-foot,
+    .charter-collapsed .pane-left .eyebrow-text,
+    .charter-collapsed .pane-left .idx { display: none; }
+
+    .charter-editor {
+      width: 100%; height: 100%; min-height: 260px;
+      background: var(--card); border: 1px solid var(--line);
+      padding: var(--sp-3); font-family: var(--font-mono);
+      font-size: var(--fs-12); line-height: 1.6; resize: none; outline: none;
+    }
+    .charter-editor:focus { border-color: var(--line-strong); }
+    .charter-foot {
+      padding: var(--sp-3); border-top: 1px solid var(--line);
+      display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); background: var(--panel-2);
+    }
+
+    /* ---- DAG Flowchart ---- */
+    .dag-toolbar {
+      display: flex; align-items: center; justify-content: space-between;
+      height: 40px; padding: 0 var(--sp-4); border-bottom: 1px solid var(--line);
+      background: var(--panel); gap: var(--sp-3);
+    }
+    .legend { display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; }
+    .legend-item {
+      display: inline-flex; align-items: center; gap: 6px;
+      font-family: var(--font-mono); font-size: var(--fs-10); letter-spacing: 0.06em; color: var(--muted);
+    }
+    .dag-canvas-wrap {
+      flex: 1; min-height: 0; overflow: auto; padding: var(--sp-6); position: relative;
+      background-image: radial-gradient(var(--line) 1px, transparent 1px); background-size: 20px 20px;
+    }
+    .empty-dag-box {
+      max-width: 560px; margin: 40px auto;
+      background: var(--card); border: 1px solid var(--line-strong);
+      padding: var(--sp-6); display: flex; flex-direction: column; gap: var(--sp-3);
+    }
+    .dag-stage-board {
+      position: relative; display: flex; align-items: flex-start;
+      gap: 56px; min-width: max-content; padding-bottom: var(--sp-8);
+    }
+    .dag-svg-lines { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
+    .stage-col { display: flex; flex-direction: column; gap: var(--sp-4); width: 248px; position: relative; z-index: 2; }
+    .stage-header {
+      display: flex; align-items: center; justify-content: space-between;
+      padding-bottom: var(--sp-2); border-bottom: 1px solid var(--line);
+    }
+    .task-card {
+      background: var(--card); border: 1px solid var(--line-strong);
+      padding: var(--sp-3); cursor: pointer;
+      transition: border-color var(--dur-1) var(--ease); position: relative;
+    }
+    .task-card:hover { border-color: var(--fg-strong); }
+    .task-card.selected { border-color: var(--fg-strong); box-shadow: inset 3px 0 0 var(--fg-strong); }
+    .task-card[data-status="BLOCKED"] { border-style: dashed; border-color: var(--line); opacity: 0.72; }
+    .task-card[data-status="WAITING_HUMAN"] { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+    .task-card[data-status="LOCKED"] { border-color: var(--info); box-shadow: inset 3px 0 0 var(--info); }
+    .task-card[data-status="RUNNING"] { border-color: var(--info); }
+    .task-card-top { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); margin-bottom: 6px; }
+    .task-id-group { display: inline-flex; align-items: center; gap: 6px; }
+    .task-title { font-size: var(--fs-13); font-weight: 600; color: var(--fg-strong); margin-bottom: 8px; line-height: 1.4; }
+    .task-summary {
+      font-size: var(--fs-11); color: var(--muted); line-height: 1.45; margin-bottom: 8px;
+      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+    }
+    .task-card-foot {
+      display: flex; align-items: center; justify-content: space-between;
+      padding-top: 8px; border-top: 1px solid var(--line); gap: var(--sp-2);
+    }
+
+    /* ---- Slide-over Node Detail Drawer ---- */
+    .drawer {
+      position: absolute; top: 40px; right: 0; bottom: 0; width: 430px; max-width: 92%;
+      background: var(--panel); border-left: 1px solid var(--line-strong); box-shadow: var(--shadow-pop);
+      z-index: 20; display: flex; flex-direction: column;
+      transform: translateX(102%); transition: transform var(--dur-2) var(--ease);
+    }
+    .drawer.open { transform: translateX(0); }
+    .drawer-head {
+      display: flex; align-items: flex-start; justify-content: space-between;
+      padding: var(--sp-3) var(--sp-4); border-bottom: 1px solid var(--line); gap: var(--sp-2); background: var(--card);
+    }
+    .drawer-body { flex: 1; overflow-y: auto; padding: var(--sp-4); display: flex; flex-direction: column; gap: var(--sp-4); }
+    .section-box { border: 1px solid var(--line); background: var(--card); padding: var(--sp-3); }
+    .section-label { display: flex; align-items: center; justify-content: space-between; margin-bottom: var(--sp-2); }
+    .dispatch-url-box {
+      font-family: var(--font-mono); font-size: var(--fs-11); padding: 8px 10px;
+      background: var(--panel-2); border: 1px solid var(--line); color: var(--fg); word-break: break-all; margin: var(--sp-2) 0;
+    }
+    .btn-row { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
+    .prompt-textarea, .field-input, .field-textarea {
+      width: 100%; background: var(--bg); border: 1px solid var(--line-strong);
+      padding: 8px 10px; font-size: var(--fs-12); line-height: 1.5; outline: none;
+    }
+    .prompt-textarea { min-height: 78px; resize: vertical; }
+    .field-textarea { min-height: 120px; font-family: var(--font-mono); resize: vertical; }
+    .prompt-textarea:focus, .field-input:focus, .field-textarea:focus { border-color: var(--fg-strong); }
+    .readonly-block {
+      font-size: var(--fs-12); color: var(--muted); background: var(--panel-2);
+      padding: 8px 10px; border-left: 2px solid var(--line-strong); white-space: pre-wrap;
+    }
+    .timeline { display: flex; flex-direction: column; gap: 10px; }
+    .timeline-item { border-left: 2px solid var(--info); padding-left: 10px; font-size: var(--fs-12); }
+    .timeline-item.sys { border-left-color: var(--accent); }
+    .timeline-time { font-family: var(--font-mono); font-size: var(--fs-10); color: var(--muted-2); }
+
+    /* ---- Chat ---- */
+    .filter-tabs { display: flex; border-bottom: 1px solid var(--line); background: var(--panel-2); }
+    .filter-tab {
+      flex: 1; height: 32px; font-family: var(--font-mono); font-size: var(--fs-10);
+      letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); border-bottom: 2px solid transparent;
+    }
+    .filter-tab.active { color: var(--fg-strong); border-bottom-color: var(--accent); background: var(--panel); }
+    .chat-list { flex: 1; overflow-y: auto; padding: var(--sp-3); display: flex; flex-direction: column; gap: var(--sp-3); }
+    .msg-card { border: 1px solid var(--line); background: var(--card); padding: 10px; }
+    .msg-card.question { border-color: var(--accent); border-left-width: 3px; }
+    .msg-card.progress { background: var(--panel-2); border-style: dashed; }
+    .msg-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 4px; }
+    .msg-content { font-size: var(--fs-12); line-height: 1.5; color: var(--fg); white-space: pre-wrap; }
+    .msg-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 6px; }
+    .chat-compose {
+      border-top: 1px solid var(--line); padding: var(--sp-3); background: var(--panel-2);
+      display: flex; flex-direction: column; gap: 6px;
+    }
+    .reply-banner {
+      display: none; align-items: center; justify-content: space-between;
+      font-size: var(--fs-11); color: var(--accent-text); background: var(--card);
+      border: 1px solid var(--line); padding: 4px 8px;
+    }
+    .reply-banner.active { display: flex; }
+    .chat-input-row { display: flex; gap: 6px; }
+    .chat-input {
+      flex: 1; height: 34px; padding: 0 10px; background: var(--card);
+      border: 1px solid var(--line-strong); border-radius: var(--r-xs); font-size: var(--fs-12); outline: none;
+    }
+
+    /* ---- Statusbar & Overlays ---- */
+    .statusbar {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 0 var(--sp-4); background: var(--panel-2); border-top: 1px solid var(--line);
+      font-family: var(--font-mono); font-size: var(--fs-10); letter-spacing: 0.08em; color: var(--muted); gap: var(--sp-3);
+    }
+    .toast {
+      position: fixed; bottom: 44px; left: 50%; transform: translateX(-50%) translateY(16px);
+      background: var(--ink); color: var(--cream); padding: 8px 16px;
+      font-family: var(--font-mono); font-size: var(--fs-11); letter-spacing: 0.06em;
+      box-shadow: var(--shadow-pop); opacity: 0; pointer-events: none; transition: all var(--dur-2) var(--ease); z-index: 70;
+    }
+    .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+    .modal-backdrop {
+      position: fixed; inset: 0; background: rgba(15, 14, 21, 0.55);
+      display: none; align-items: center; justify-content: center; z-index: 50;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal { width: 540px; max-width: 92vw; background: var(--panel); border: 1px solid var(--line-strong); box-shadow: var(--shadow-pop); }
+    .modal-head { display: flex; align-items: center; justify-content: space-between; padding: var(--sp-3) var(--sp-4); border-bottom: 1px solid var(--line); }
+    .modal-body { padding: var(--sp-4); display: flex; flex-direction: column; gap: var(--sp-3); }
+    .code-pre {
+      font-family: var(--font-mono); font-size: var(--fs-11); background: var(--panel-2);
+      border: 1px solid var(--line); padding: var(--sp-3); overflow-x: auto; margin: 0; line-height: 1.5;
+    }
+  </style>
+</head>
+<body>
+  <!-- Login Gate -->
+  <div class="login-gate" id="loginGate">
+    <form class="login-box" id="loginForm">
+      <div class="eyebrow"><span class="idx">AUTH</span>AGORAHUB ADMIN CONSOLE</div>
+      <h1 style="font-size: var(--fs-20); color: var(--fg-strong);">输入管理端令牌登录</h1>
+      <p style="font-size: var(--fs-12); color: var(--muted);">
+        请使用服务端启动参数 <code>--admin-token</code>（或首次自动生成并打印在终端的令牌）登录；会话将安全保存于 HttpOnly Cookie。
+      </p>
+      <input class="field-input" id="loginTokenInput" type="password" placeholder="admin_token" required />
+      <div class="mono" id="loginError" style="color: var(--accent-text); display: none;"></div>
+      <button class="btn btn-primary" type="submit">登录工作台</button>
+    </form>
+  </div>
+
+  <div class="app">
+    <!-- Topbar -->
+    <header class="topbar">
+      <div class="brand">
+        <button class="brand-mark" id="btnShowLobby" title="返回项目大厅">
+          <span class="brand-dot"></span>AGORAHUB
+        </button>
+        <span class="divider-v"></span>
+        <select class="project-select" id="projectSelect" aria-label="切换项目"></select>
+        <button class="btn btn-line btn-sm" id="btnOpenNewProject">+ 新建项目</button>
+        <span class="chip" id="charterChip">CHARTER V1</span>
+      </div>
+
+      <div class="topbar-actions">
+        <button class="btn btn-ghost btn-sm" id="btnToggleLobby">项目大厅</button>
+        <button class="btn btn-line btn-sm" id="btnCopyProjectGuide">复制项目规划链接</button>
+        <button class="btn btn-line btn-sm" id="btnOpenMcpModal">全局 MCP 配置</button>
+        <button class="btn btn-ghost btn-sm" id="btnToggleTheme">深色 / 浅色</button>
+        <button class="btn btn-ghost btn-sm" id="btnLogout">退出</button>
+      </div>
+    </header>
+
+    <!-- View 1: Lobby -->
+    <section class="lobby-view" id="lobbyView">
+      <div class="lobby-inner">
+        <div class="lobby-head">
+          <div>
+            <div class="eyebrow" style="margin-bottom: 6px;"><span class="idx">00</span>MULTI-PROJECT ISOLATED WORKSPACES</div>
+            <h1 style="font-size: var(--fs-24); color: var(--fg-strong);">项目大厅（各项目完全独立隔离）</h1>
+            <p style="font-size: var(--fs-12); color: var(--muted); margin-top: 4px;">
+              每个项目拥有独立的 Project ID、Access Token、章程版本、DAG 流程图、Artifact 黑板与议事厅会话。
+            </p>
+          </div>
+          <button class="btn btn-primary" id="btnLobbyNewProject">+ 创建新项目</button>
+        </div>
+        <div class="lobby-grid" id="lobbyGrid"></div>
+      </div>
+    </section>
+
+    <!-- View 2: 3-Column Workspace -->
+    <main class="workspace active" id="workspace">
+      <section class="pane pane-left">
+        <div class="pane-head">
+          <div class="eyebrow">
+            <span class="idx">01</span>
+            <span class="eyebrow-text">PROJECT CHARTER</span>
+          </div>
+          <button class="btn btn-ghost btn-sm" id="btnCollapseCharter" title="折叠/展开章程栏">⇄</button>
+        </div>
+        <div class="pane-body charter-content">
+          <textarea class="charter-editor" id="charterText"></textarea>
+        </div>
+        <div class="charter-foot">
+          <span class="mono" id="charterMeta" style="color: var(--muted)"></span>
+          <button class="btn btn-primary btn-sm" id="btnPublishCharter">发布并广播</button>
+        </div>
+      </section>
+
+      <section class="pane pane-center">
+        <div class="dag-toolbar">
+          <div class="eyebrow">
+            <span class="idx">02</span>
+            <span>TASK DAG FLOWCHART</span>
+          </div>
+          <div style="display:flex; align-items:center; gap: 10px;">
+            <div class="legend">
+              <span class="legend-item"><span class="status status-ready"></span>READY</span>
+              <span class="legend-item"><span class="status status-locked"></span>LOCKED</span>
+              <span class="legend-item"><span class="status status-running"></span>RUNNING</span>
+              <span class="legend-item"><span class="status status-waiting"></span>WAITING</span>
+              <span class="legend-item"><span class="status status-done"></span>DONE</span>
+              <span class="legend-item"><span class="status status-blocked"></span>BLOCKED</span>
+            </div>
+            <button class="btn btn-line btn-sm" id="btnOpenNewTask">+ 手动建步骤</button>
+          </div>
+        </div>
+
+        <div class="dag-canvas-wrap" id="dagWrap">
+          <div class="empty-dag-box" id="emptyDagBox" style="display: none;">
+            <div class="eyebrow"><span class="idx">NEW PROJECT</span>项目已就绪 · 等待架构设计与步骤拆解</div>
+            <h2 style="font-size: var(--fs-18); color: var(--fg-strong);" id="emptyProjectTitle"></h2>
+            <p style="font-size: var(--fs-12); color: var(--muted);">
+              复制下方本项目专属规划链接（含启动 Prompt）发给设计模型（如 Gemini），模型调用 <code>propose_subtasks</code> 或 REST 接口拆解后，画布将通过 SSE 实时长出流程图。
+            </p>
+            <div class="dispatch-url-box" id="emptyProjectUrl"></div>
+            <div class="btn-row">
+              <button class="btn btn-primary btn-sm" id="btnEmptyCopyGuide">复制本项目规划 Prompt</button>
+              <button class="btn btn-line btn-sm" id="btnEmptyNewTask">手动添加第一个步骤</button>
+            </div>
+          </div>
+
+          <div class="dag-stage-board" id="dagBoard">
+            <svg class="dag-svg-lines" id="dagSvg"></svg>
+          </div>
+        </div>
+
+        <aside class="drawer" id="nodeDrawer" aria-label="节点详情">
+          <div class="drawer-head">
+            <div>
+              <div class="eyebrow" style="margin-bottom: 4px;">
+                <span id="drawerTaskId"></span>
+                <span id="drawerStatusChip" class="chip chip-info"></span>
+                <span id="drawerEpochChip" class="chip"></span>
+              </div>
+              <h3 id="drawerTitle" style="font-size: var(--fs-15); color: var(--fg-strong);"></h3>
+            </div>
+            <button class="btn btn-ghost btn-sm" id="btnCloseDrawer">✕</button>
+          </div>
+
+          <div class="drawer-body">
+            <div class="section-box">
+              <div class="section-label">
+                <span class="eyebrow"><span class="idx">A</span>独占派发与分享地址</span>
+                <span class="mono" id="drawerDispatchMeta" style="color: var(--muted)"></span>
+              </div>
+              <div class="dispatch-url-box" id="drawerDispatchUrl"></div>
+              <div class="btn-row" id="drawerDispatchActions"></div>
+            </div>
+
+            <div class="section-box">
+              <div class="section-label">
+                <span class="eyebrow"><span class="idx">B</span>步骤提示词</span>
+                <span class="chip" id="drawerInstVer"></span>
+              </div>
+              <div class="mono" style="color: var(--muted); margin-bottom: 4px;">设计模型原始步骤说明</div>
+              <div class="readonly-block" id="drawerInstruction"></div>
+              <div class="mono" style="color: var(--muted); margin: 10px 0 4px;">人工补充提示词（HUMAN PROMPT）</div>
+              <textarea class="prompt-textarea" id="drawerHumanPrompt" placeholder="补充约束、避坑提示或变更要求，保存后自动递增版本并提醒对应模型..."></textarea>
+              <div class="btn-row" style="margin-top: 8px; justify-content: space-between;">
+                <span class="mono" id="drawerScopeHint" style="color: var(--info-text)"></span>
+                <button class="btn btn-primary btn-sm" id="btnSavePrompt">保存并提醒 Agent</button>
+              </div>
+            </div>
+
+            <div class="section-box">
+              <div class="section-label">
+                <span class="eyebrow"><span class="idx">C</span>MCP 过程上报与节点日志</span>
+                <span class="mono" id="drawerAssignee" style="color: var(--info-text)"></span>
+              </div>
+              <div class="timeline" id="drawerTimeline"></div>
+            </div>
+          </div>
+        </aside>
+      </section>
+
+      <section class="pane pane-right">
+        <div class="pane-head">
+          <div class="eyebrow">
+            <span class="idx">03</span>
+            <span>AGORA LIVE CHAT</span>
+          </div>
+          <span class="chip chip-accent" id="pendingBadge">0 待回复</span>
+        </div>
+
+        <div class="filter-tabs" id="chatTabs">
+          <button class="filter-tab active" data-filter="all">全部</button>
+          <button class="filter-tab" data-filter="question">待回复</button>
+          <button class="filter-tab" data-filter="progress">过程日志</button>
+        </div>
+
+        <div class="chat-list" id="chatList"></div>
+
+        <div class="chat-compose">
+          <div class="reply-banner" id="replyBanner">
+            <span id="replyBannerText"></span>
+            <button class="btn btn-ghost btn-sm" id="btnCancelReply">取消</button>
+          </div>
+          <div class="chat-input-row">
+            <input class="chat-input" id="chatInput" placeholder="输入回复或指令..." />
+            <button class="btn btn-primary btn-sm" id="btnSendChat">发送</button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="statusbar">
+      <div id="statusProjectInfo">SSE CONNECTING...</div>
+      <div id="statusStats">TASKS: 0</div>
+    </footer>
+  </div>
+
+  <!-- Create Project Modal -->
+  <div class="modal-backdrop" id="newProjectModal">
+    <div class="modal">
+      <div class="modal-head">
+        <div class="eyebrow"><span class="idx">NEW</span>创建独立协同项目</div>
+        <button class="btn btn-ghost btn-sm" id="btnCloseNewProject">✕</button>
+      </div>
+      <div class="modal-body">
+        <div>
+          <div class="mono" style="color: var(--muted); margin-bottom: 4px;">项目名称</div>
+          <input class="field-input" id="newProjName" placeholder="例如：AI 客服知识库后端重构" />
+        </div>
+        <div>
+          <div class="mono" style="color: var(--muted); margin-bottom: 4px;">初始项目章程</div>
+          <textarea class="field-textarea" id="newProjCharter"># 项目章程
+
+## 目标描述
+- 待补充目标...
+
+## 多模型协作规则
+1. 设计模型先输出方案并拆解串并行步骤。
+2. 执行模型通过 report_progress 持续上报进度。</textarea>
+        </div>
+        <div class="btn-row" style="justify-content: flex-end;">
+          <button class="btn btn-ghost btn-sm" id="btnCancelNewProject">取消</button>
+          <button class="btn btn-primary btn-sm" id="btnCreateProject">创建项目</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Create Task Modal -->
+  <div class="modal-backdrop" id="newTaskModal">
+    <div class="modal">
+      <div class="modal-head">
+        <div class="eyebrow"><span class="idx">TASK</span>添加工作流步骤节点</div>
+        <button class="btn btn-ghost btn-sm" id="btnCloseNewTask">✕</button>
+      </div>
+      <div class="modal-body">
+        <div>
+          <div class="mono" style="color: var(--muted); margin-bottom: 4px;">步骤 ID（可选，留空自动生成）</div>
+          <input class="field-input" id="newTaskId" placeholder="如 T1 / T2" />
+        </div>
+        <div>
+          <div class="mono" style="color: var(--muted); margin-bottom: 4px;">步骤标题</div>
+          <input class="field-input" id="newTaskTitle" placeholder="例如：架构设计与任务拆解" />
+        </div>
+        <div>
+          <div class="mono" style="color: var(--muted); margin-bottom: 4px;">步骤说明（Instruction）</div>
+          <textarea class="field-textarea" id="newTaskInstruction" style="min-height: 84px;" placeholder="描述本步骤的具体输入、输出产物要求..."></textarea>
+        </div>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+          <div>
+            <div class="mono" style="color: var(--muted); margin-bottom: 4px;">前置依赖（逗号分隔 ID）</div>
+            <input class="field-input" id="newTaskDeps" placeholder="例如：T1, T2" />
+          </div>
+          <div>
+            <div class="mono" style="color: var(--muted); margin-bottom: 4px;">建议角色（Role Hint）</div>
+            <input class="field-input" id="newTaskRole" placeholder="design / backend / frontend" />
+          </div>
+        </div>
+        <div>
+          <div class="mono" style="color: var(--muted); margin-bottom: 4px;">并行代码边界（Scope Hint）</div>
+          <input class="field-input" id="newTaskScope" placeholder="例如：src/auth/*" />
+        </div>
+        <div class="btn-row" style="justify-content: flex-end;">
+          <button class="btn btn-ghost btn-sm" id="btnCancelNewTask">取消</button>
+          <button class="btn btn-primary btn-sm" id="btnCreateTask">添加节点</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Global MCP Config Modal -->
+  <div class="modal-backdrop" id="mcpModal">
+    <div class="modal">
+      <div class="modal-head">
+        <div class="eyebrow"><span class="idx">MCP</span>全局一次配置（跨项目 / 跨节点复用）</div>
+        <button class="btn btn-ghost btn-sm" id="btnCloseMcpModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <p style="font-size: var(--fs-12); color: var(--muted);">
+          在 Claude Code / Cursor / Gemini CLI 中只需配置一次全局 MCP 端点；后续复制任意项目或节点分享地址时，Agent 通过工具参数传入 <code>token</code> 或 <code>dispatch_token</code> 即可自动路由并严格隔离。
+        </p>
+        <pre class="code-pre" id="mcpConfigCode"></pre>
+        <div class="btn-row" style="justify-content: flex-end;">
+          <button class="btn btn-primary btn-sm" id="btnCopyMcpConfig">复制 MCP JSON</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast">已处理</div>
+  <script src="/assets/app.js"></script>
+</body>
+</html>
