@@ -11,7 +11,10 @@
 --    - messages.id 从 UUID 改为 INTEGER PRIMARY KEY AUTOINCREMENT，
 --      因为 poll_updates(last_msg_id) 需要可比较的游标；
 --    - 新增 charter_revisions / agents / agent_cursors 三张表；
---    - tasks 增补 priority / lease_remaining / lease_paused_at / attempts / fail_reason。
+--    - tasks 增补 priority / lease_remaining / lease_paused_at / attempts / fail_reason，
+--      以及节点级定向派发与提示词版本字段（human_prompt / instruction_version / dispatch_token /
+--      lock_epoch / dispatched_at / role_hint / scope_hint，状态增加 LOCKED）；
+--    - messages.msg_type 增加 PROGRESS，支撑 MCP 结构化过程上报。
 
 -- 1. 项目与章程表
 CREATE TABLE projects (
@@ -45,22 +48,29 @@ CREATE TABLE agents (
     PRIMARY KEY (project_id, name)
 );
 
--- 2. 任务节点表（串并行 DAG + 人工挂起 + 租约锁）
+-- 2. 任务节点表（串并行 DAG + 节点级独占派发 + 租约锁 + 人工挂起）
 CREATE TABLE tasks (
     id                  TEXT    PRIMARY KEY,               -- uuid v7
     project_id          TEXT    NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     title               TEXT    NOT NULL,
-    instruction         TEXT    NOT NULL,
+    instruction         TEXT    NOT NULL,                  -- 原始步骤说明（设计模型或人工创建）
+    human_prompt        TEXT    NOT NULL DEFAULT '',       -- 人工补充提示词（与 instruction 分离，互不覆盖）
+    instruction_version INTEGER NOT NULL DEFAULT 1,        -- 步骤提示词版本号（编辑后递增，经 alerts 提醒 Agent）
     deps_json           TEXT    NOT NULL DEFAULT '[]',     -- 前置依赖 task_id 数组
     status              TEXT    NOT NULL CHECK (status IN
-                          ('BLOCKED', 'READY', 'RUNNING', 'WAITING_HUMAN', 'DONE', 'FAILED')),
-    assignee            TEXT,
-    priority            INTEGER NOT NULL DEFAULT 0,       -- READY 排序依据（越大越优先）
-    lease_until         INTEGER,                          -- 租约到期时间戳（毫秒）
-    lease_remaining     INTEGER,                          -- WAITING_HUMAN 冻结时保留的剩余租约
-    lease_paused_at     INTEGER,                          -- 冻结起点
-    attempts            INTEGER NOT NULL DEFAULT 0,       -- 重试计数
-    fail_reason         TEXT,                             -- FAILED 原因
+                          ('BLOCKED', 'READY', 'LOCKED', 'RUNNING', 'WAITING_HUMAN', 'DONE', 'FAILED')),
+    assignee            TEXT,                              -- 当前执行/认领的 Agent 标识
+    dispatch_token      TEXT    UNIQUE,                    -- 节点级独占派发令牌（NULL 表示非定向派发）
+    lock_epoch          INTEGER NOT NULL DEFAULT 0,        -- 独占代次（换人重派时递增，旧令牌立即失效）
+    dispatched_at       INTEGER,                           -- 定向派发时间戳（毫秒）
+    role_hint           TEXT,                              -- 建议执行角色/模型专长（如 design / backend / frontend）
+    scope_hint          TEXT,                              -- 并行步骤代码边界提示（如负责分支/文件目录）
+    priority            INTEGER NOT NULL DEFAULT 0,        -- READY 排序依据（越大越优先）
+    lease_until         INTEGER,                           -- 自由抢占模式下的租约到期时间戳（毫秒；定向派发为 NULL）
+    lease_remaining     INTEGER,                           -- WAITING_HUMAN 冻结时保留的剩余租约
+    lease_paused_at     INTEGER,                           -- 冻结起点
+    attempts            INTEGER NOT NULL DEFAULT 0,        -- 重试/派发计数
+    fail_reason         TEXT,                              -- FAILED 原因
     output_artifact_key TEXT,
     created_at          INTEGER NOT NULL,
     updated_at          INTEGER NOT NULL
@@ -92,7 +102,7 @@ CREATE TABLE messages (
     sender_type TEXT    NOT NULL CHECK (sender_type IN ('HUMAN', 'AGENT', 'SYSTEM')),
     sender_name TEXT    NOT NULL,
     msg_type    TEXT    NOT NULL CHECK (msg_type IN
-                ('CHAT', 'QUESTION', 'DIRECTIVE', 'CHARTER_UPDATE')),
+                ('CHAT', 'QUESTION', 'DIRECTIVE', 'CHARTER_UPDATE', 'PROGRESS')),
     content     TEXT    NOT NULL,
     is_resolved BOOLEAN NOT NULL DEFAULT 0,              -- QUESTION 是否已被回答
     created_at  INTEGER NOT NULL

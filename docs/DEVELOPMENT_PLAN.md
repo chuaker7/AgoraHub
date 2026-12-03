@@ -99,8 +99,7 @@ axum 中间件
 
 同时必需三个请求头（SEP-2243）：`MCP-Protocol-Version`、`Mcp-Method`、`Mcp-Name`。
 
-> **对 AgoraHub 的影响**：`agent-guide`（§7.4）必须把这些头和 `_meta` 写进 curl 模板，
-> 否则"零配置链接接入"的 Agent 第一次调用就会失败。这是设计文档未覆盖的。
+> **对 AgoraHub 的影响**：不要求无 MCP 的 Agent 用 `curl` 手拼复杂的 MCP 2026-07-28 `_meta` 信封与 3 个标准头（大模型极易拼错）；`agent-guide`（项目级与节点级）对原生 MCP 客户端给出全局复用的 MCP 工具调用指引，对无 MCP 客户端直接给出极简 JSON REST 兜底端点（`/api/agent/tasks/{id}/...`），两端共享同一套 `service` 层。
 
 **结论三：MCP 端点受 Host 头白名单保护（DNS rebinding 防护），公网部署必须配置。**
 
@@ -263,25 +262,32 @@ CREATE TABLE agents (
     PRIMARY KEY (project_id, name)
 );
 
--- 2. 任务节点表（串并行 DAG + 人工挂起）
+-- 2. 任务节点表（串并行 DAG + 节点级独占派发 + 租约锁 + 人工挂起）
 CREATE TABLE tasks (
-    id              TEXT PRIMARY KEY,                    -- uuid v7
-    project_id      TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-    title           TEXT NOT NULL,
-    instruction     TEXT NOT NULL,
-    deps_json       TEXT NOT NULL DEFAULT '[]',          -- 前置依赖 task_id 数组
-    status          TEXT NOT NULL CHECK (status IN
-                      ('BLOCKED','READY','RUNNING','WAITING_HUMAN','DONE','FAILED')),
-    assignee        TEXT,
-    priority        INTEGER NOT NULL DEFAULT 0,          -- 【修订】READY 排序依据
-    lease_until     INTEGER,                             -- 租约到期时间戳
-    lease_remaining INTEGER,                             -- 【修订】冻结时保留的剩余租约
-    lease_paused_at INTEGER,                             -- 【修订】冻结起点
-    attempts        INTEGER NOT NULL DEFAULT 0,          -- 【修订】重试计数
-    fail_reason     TEXT,                                -- 【修订】FAILED 原因
+    id                  TEXT PRIMARY KEY,                -- uuid v7
+    project_id          TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    title               TEXT NOT NULL,
+    instruction         TEXT NOT NULL,                   -- 原始步骤说明
+    human_prompt        TEXT NOT NULL DEFAULT '',        -- 【修订】人工补充提示词（与 instruction 分离）
+    instruction_version INTEGER NOT NULL DEFAULT 1,      -- 【修订】提示词版本（变更后经 alerts 提醒）
+    deps_json           TEXT NOT NULL DEFAULT '[]',      -- 前置依赖 task_id 数组
+    status              TEXT NOT NULL CHECK (status IN
+                          ('BLOCKED','READY','LOCKED','RUNNING','WAITING_HUMAN','DONE','FAILED')),
+    assignee            TEXT,
+    dispatch_token      TEXT UNIQUE,                     -- 【修订】节点级独占派发令牌（NULL=非定向派发）
+    lock_epoch          INTEGER NOT NULL DEFAULT 0,      -- 【修订】独占代次（换人重派递增，旧令牌失效）
+    dispatched_at       INTEGER,                         -- 【修订】定向派发时间戳
+    role_hint           TEXT,                            -- 【修订】建议执行角色/模型专长
+    scope_hint          TEXT,                            -- 【修订】并行代码边界（分支/文件目录）
+    priority            INTEGER NOT NULL DEFAULT 0,      -- 【修订】READY 排序依据
+    lease_until         INTEGER,                         -- 自由抢占租约到期时间（定向派发为 NULL）
+    lease_remaining     INTEGER,                         -- 【修订】冻结时保留的剩余租约
+    lease_paused_at     INTEGER,                         -- 【修订】冻结起点
+    attempts            INTEGER NOT NULL DEFAULT 0,      -- 【修订】重试/派发计数
+    fail_reason         TEXT,                            -- 【修订】FAILED 原因
     output_artifact_key TEXT,
-    created_at      INTEGER NOT NULL,
-    updated_at      INTEGER NOT NULL
+    created_at          INTEGER NOT NULL,
+    updated_at          INTEGER NOT NULL
 );
 CREATE INDEX idx_tasks_ready   ON tasks(project_id, status, priority DESC);
 CREATE INDEX idx_tasks_assignee ON tasks(project_id, assignee);
@@ -307,7 +313,7 @@ CREATE TABLE messages (
     sender_type  TEXT NOT NULL CHECK (sender_type IN ('HUMAN','AGENT','SYSTEM')),
     sender_name  TEXT NOT NULL,
     msg_type     TEXT NOT NULL CHECK (msg_type IN
-                   ('CHAT','QUESTION','DIRECTIVE','CHARTER_UPDATE')),
+                   ('CHAT','QUESTION','DIRECTIVE','CHARTER_UPDATE','PROGRESS')),
     content      TEXT NOT NULL,
     is_resolved  BOOLEAN NOT NULL DEFAULT 0,             -- QUESTION 是否已被回答
     created_at   INTEGER NOT NULL
@@ -349,9 +355,28 @@ WHERE project_id = ?
 
 > 动态追加任务（`propose_subtasks`）时必须校验**不引入环**，否则上述条件永真、任务永远 BLOCKED。建议在写入时做一次可达性检查。
 
-### 4.2 原子抢占
+### 4.2 节点级独占派发与原子抢占（双轨）
 
-设计文档的写法正确，补充"必须检查影响行数"这一断言：
+**轨道 A：节点级定向派发 / 换人重派（默认主路径）**
+
+人工点击“复制分享地址”或“生成新分享地址并结束原独占”时，原子轮换 `dispatch_token` 并递增 `lock_epoch`（`lease_until` 置 `NULL`，不走自动超时回收，一直独占至提交完成或人工再次重派/释放）：
+
+```sql
+UPDATE tasks
+SET status = 'LOCKED',
+    assignee = NULL,
+    dispatch_token = ?,
+    lock_epoch = lock_epoch + 1,
+    dispatched_at = ?,
+    lease_until = NULL,
+    attempts = attempts + 1,
+    updated_at = ?
+WHERE id = ? AND project_id = ? AND status IN ('READY', 'LOCKED', 'RUNNING', 'WAITING_HUMAN', 'FAILED');
+```
+
+后续 Agent 持 `dispatch_token` 上报过程或提交成果时，必须同时校验 `dispatch_token = ?`（不匹配即返回 `409 TOKEN_REVOKED`，彻底防脑裂）。
+
+**轨道 B：自由抢占（通用池模式，仅限未定向派发的节点）**
 
 ```sql
 UPDATE tasks
@@ -361,8 +386,8 @@ SET status = 'RUNNING',
     lease_remaining = ?,
     attempts = attempts + 1,
     updated_at = ?
-WHERE id = ? AND status = 'READY' AND project_id = ?;
--- 影响行数 == 1 → 抢占成功；== 0 → 已被他人抢占
+WHERE id = ? AND status = 'READY' AND dispatch_token IS NULL AND project_id = ?;
+-- 影响行数 == 1 → 抢占成功；== 0 → 已被他人抢占或已被人工定向锁定
 ```
 
 ---
@@ -517,9 +542,9 @@ Agent post_message(need_human=true)
 
 | 项 | 值 |
 |---|---|
-| 挂载路径 | `POST /mcp`（单一挂载点，非 `/mcp/{project_id}`） |
-| 鉴权 | `Authorization: Bearer <project_token>` 优先；query `?token=` 兜底（供 curl 型 Agent） |
-| 项目定位 | query `?project_id=<uuid>` 或 header `X-Agora-Project` |
+| 挂载路径 | `POST /mcp`（单一挂载点，全局配置一次即可跨项目/跨节点复用） |
+| 鉴权 | `Authorization: Bearer <project_token\|dispatch_token>` 优先；也支持在工具入参传 `dispatch_token` 或 query `?token=` |
+| 项目定位 | query `?project_id=<uuid>`、header `X-Agora-Project`，或由 `dispatch_token` 自动反查所属项目与任务 |
 | 协议 | MCP 2026-07-28（无状态） |
 | **必需请求头** | `MCP-Protocol-Version: 2026-07-28`、`Mcp-Method: tools/call`、`Mcp-Name: <tool>` |
 | **必需 `_meta`** | `params._meta` 内含 `io.modelcontextprotocol/protocolVersion` 与 `io.modelcontextprotocol/clientCapabilities` |
@@ -548,6 +573,8 @@ Agent post_message(need_human=true)
   "alerts": {
     "charter_version": 7,
     "charter_changed": true,
+    "task_instruction_version": 3,
+    "task_instruction_changed": true,
     "unread_messages": [
       {
         "id": 42,
@@ -574,12 +601,13 @@ Agent post_message(need_human=true)
 | Resource | `agora://project/{id}/manifest` | 补：含任务 DAG + 已产出 artifact 摘要 + 章程版本 |
 | Resource | `agora://project/{id}/artifacts/{key}` | 补：默认返回最新版本，`?version=N` 可指定 |
 | Resource | `agora://project/{id}/messages` | 补：支持 `?task_id=` 过滤，`?after_id=` 增量拉取 |
-| Tool | `list_available_tasks` | 补：按 `priority DESC, created_at ASC` 排序；返回 `limit` 参数（默认 20） |
-| Tool | `claim_task(task_id, agent_name)` | 冲突时返回推荐下一个 READY 任务 |
-| Tool | `submit_result(task_id, artifact_key, content)` | 补：`content` 支持 `{markdown\|json\|code}` 标记 |
-| Tool | `post_message(content, task_id?, reply_to_id?, need_human?)` | 补：`need_human=true` 时原子置任务为 WAITING_HUMAN 并冻结租约 |
-| Tool | `poll_updates(last_msg_id, charter_ver)` | 补：服务端据此更新 `agent_cursors`；`charter_ver` 落后即触发重新拉取提示 |
-| Tool | `propose_subtasks(tasks_json)` | **补：必须做环检测**，否则 DAG 可能永久 BLOCKED |
+| Tool | `list_available_tasks` | 补：按 `priority DESC, created_at ASC` 排序；返回 `limit` 参数（默认 20），不含已被定向锁定的节点 |
+| Tool | `claim_task(task_id, agent_name, dispatch_token?)` | 支持凭 `dispatch_token` 激活定向派发节点（`LOCKED → RUNNING`）或原子抢占 `READY` 节点；返回最新指令、`human_prompt` 与前置 Artifact |
+| Tool | `report_progress(task_id, summary, progress_pct?, detail?, dispatch_token?)` | **新增**：结构化过程上报（写入 `PROGRESS` 消息流，顺带刷新活跃时间/续期租约）；若 `dispatch_token` 已轮换返回 `409 TOKEN_REVOKED` |
+| Tool | `submit_result(task_id, artifact_key, content, dispatch_token?)` | 补：校验 `dispatch_token`/`lock_epoch`；`content` 支持 `{markdown\|json\|code}` 标记；同事务解锁下游 |
+| Tool | `post_message(content, task_id?, reply_to_id?, need_human?)` | 补：`need_human=true` 时原子置任务为 WAITING_HUMAN（自由抢占模式冻结租约） |
+| Tool | `poll_updates(last_msg_id, charter_ver, task_id?, instruction_ver?)` | 补：服务端据此更新 `agent_cursors`；`charter_ver` 或 `instruction_ver` 落后即触发重新拉取提示 |
+| Tool | `propose_subtasks(tasks_json)` | **补：必须做环检测**，支持 `role_hint` / `scope_hint`；前置为空的节点直接为 `READY` |
 
 ### 7.4 REST 端点
 
@@ -590,13 +618,20 @@ Agent post_message(need_human=true)
 | GET | `/api/projects` | admin | 项目列表 |
 | GET | `/api/projects/{id}` | admin | 项目详情 |
 | PATCH | `/api/projects/{id}/charter` | admin | 保存章程 → 版本递增 → 广播 |
-| GET | `/api/projects/{id}/tasks` | admin | 任务列表（含 DAG 结构） |
+| GET | `/api/projects/{id}/tasks` | admin | 任务列表（含 DAG 结构、派发状态与最新进度摘要） |
 | POST | `/api/projects/{id}/tasks` | admin | 新建任务（含动态追加） |
-| GET | `/api/projects/{id}/messages` | admin | 会话流，支持 `task_id` / `after_id` |
+| PATCH | `/api/projects/{id}/tasks/{task_id}` | admin | 编辑/补充步骤提示词（`human_prompt` / `instruction` / `role_hint` / `scope_hint`），递增 `instruction_version` |
+| POST | `/api/projects/{id}/tasks/{task_id}/dispatch` | admin | 生成/轮换节点级 `dispatch_token`（`lock_epoch + 1`，结束原独占），返回节点分享地址与启动 Prompt |
+| DELETE | `/api/projects/{id}/tasks/{task_id}/dispatch` | admin | 手动释放节点独占状态（回退为 `READY`） |
+| GET | `/api/projects/{id}/messages` | admin | 会话流与过程日志，支持 `task_id` / `msg_type` / `after_id` |
 | POST | `/api/projects/{id}/messages` | admin | 发消息 / 引用回复 / 解除挂起 |
 | GET | `/p/{project_id}/events` | admin | **SSE** 事件流 |
-| GET | `/p/{project_id}/agent-guide?token=xxx` | project token | 自描述 Markdown 行动指南 |
-| GET/POST | `/mcp` | project token | MCP Streamable HTTP |
+| GET | `/p/{project_id}/agent-guide?token=xxx` | project token | 项目级自描述 Markdown 指南（含 MCP 接入说明与极简 REST 模板） |
+| GET | `/p/{project_id}/t/{task_id}/guide?token=xxx` | dispatch token | 节点级自描述 Markdown 指南（含章程、原始指令、人工补充提示词、前置产物、MCP 与 REST 上报说明） |
+| POST | `/api/agent/tasks/{task_id}/progress` | dispatch/project token | 极简 REST 兜底：无 MCP Agent 过程上报（与 MCP `report_progress` 共用 service） |
+| POST | `/api/agent/tasks/{task_id}/submit` | dispatch/project token | 极简 REST 兜底：无 MCP Agent 提交成果（与 MCP `submit_result` 共用 service） |
+| POST | `/api/agent/projects/{id}/subtasks` | project token | 极简 REST 兜底：设计模型提交串并行步骤（与 MCP `propose_subtasks` 共用 service） |
+| GET/POST | `/mcp` | project/dispatch token | MCP Streamable HTTP（一次配置全项目复用） |
 | GET | `/` 及静态资源 | — | 前端工作台（rust-embed） |
 
 > **路径语法确认**：axum 0.8 使用 `{project_id}` 花括号写法，设计文档的 `/p/{project_id}` 无需改动。
@@ -645,24 +680,25 @@ Agent post_message(need_human=true)
 
 ---
 
-### Phase 1 — 核心引擎（章程 + DAG + 租约）｜1.5 周
+### Phase 1 — 核心引擎（章程 + DAG + 节点级独占派发 + 租约）｜1.5 周
 
-**目标**：不依赖 MCP，先把"多 Agent 并发抢任务"的正确性做实。
+**目标**：不依赖 MCP，先把“先设计拆解 → 节点级定向独占派发/换人重派 → 过程上报 → 成果解锁”的正确性做实。
 
 **交付物**
-- `domain/`（project / task / artifact / message / agent 实体 + 任务状态机）
-- `repo/`（5 个仓储）+ `service/charter.rs` `dag.rs` `lease.rs` `artifact.rs` `chat.rs`
-- `api/` 全部 REST 端点 + admin/project token 中间件 + `/healthz`
-- `service/agent_guide.rs`（自描述 Markdown）
-- 租约巡检后台任务（`tokio::time::interval`）：过期 → 重置 READY
+- `domain/`（project / task / artifact / message / agent 实体 + 任务状态机，含 `LOCKED` 与 `dispatch_token`/`lock_epoch`）
+- `repo/`（5 个仓储）+ `service/charter.rs` `dag.rs` `lease.rs` `dispatch.rs` `artifact.rs` `chat.rs`
+- `api/` 全部 REST 端点（含任务提示词编辑 `PATCH`、节点派发/重派 `POST/DELETE .../dispatch`、极简 Agent REST 兜底 `/api/agent/...`）+ admin/project/dispatch token 中间件 + `/healthz`
+- `service/agent_guide.rs`（项目级与节点级自描述 Markdown 指南，内置 MCP 接入与极简 REST 模板）
+- 租约巡检后台任务（`tokio::time::interval`）：仅回收自由抢占模式的过期租约（`dispatch_token IS NULL`），不误伤人工定向派发节点
 
 **验收标准**
-1. **并发抢占测试**：N 个任务并发 `claim_task` 同一任务，恰好 1 个成功，其余返回冲突。
-2. **崩溃恢复测试**：任务被认领后不心跳，租约到期后自动回到 READY（用可注入的时钟，不 sleep 真等 10 分钟）。
-3. **挂起冻结测试**：置为 WAITING_HUMAN 后时间推进，恢复执行时租约剩余量与冻结前一致。
-4. **DAG 解锁测试**：A、B → C，C 在 A/B 均 DONE 后变为 READY；C 在只有 A DONE 时保持 BLOCKED。
-5. **环检测**：动态追加形成环时被拒绝并返回明确错误。
-6. `agent-guide` 返回的 Markdown 含最新章程、当前可认领任务、curl 模板。
+1. **并发抢占测试**：N 个任务并发 `claim_task` 同一未派发任务，恰好 1 个成功，其余返回冲突；已被定向派发（`LOCKED`）的任务不允许被其他 Agent 抢占。
+2. **节点独占与换人重派防脑裂测试**：节点派发生成 `token_1` → 人工重派生成 `token_2`（`lock_epoch + 1`）→ 原 Agent 持 `token_1` 上报进度或提交成果必须返回 `409 TOKEN_REVOKED`，持 `token_2` 正常推进。
+3. **崩溃恢复测试**：自由抢占任务认领后不上报/不心跳，租约到期后自动回到 `READY`；定向派发任务不受租约超时影响，仅由人工重派/释放解锁。
+4. **挂起冻结测试**：自由抢占任务置为 `WAITING_HUMAN` 后时间推进，恢复执行时租约剩余量与冻结前一致。
+5. **DAG 解锁与环检测**：A、B → C，C 在 A/B 均 `DONE` 后变为 `READY`；动态追加形成环时被拒绝并返回明确错误。
+6. **提示词编辑与过程上报**：人工编辑 `human_prompt` 后 `instruction_version` 自增；`report_progress` 写入 `PROGRESS` 事件流。
+7. 项目级与节点级 `guide` 返回的 Markdown 含最新章程、步骤指令 + 人工补充提示词、前置 Artifact、MCP 信息与极简 REST 模板。
 
 **风险**：V5（SQLite 并发表现）未验证则需在读写分离方案上微调。
 
@@ -670,41 +706,40 @@ Agent post_message(need_human=true)
 
 ### Phase 2 — MCP Server｜1 周
 
-**目标**：让 Claude Code / Cursor 真正接入并跑通一轮人机协作。
+**目标**：让异构模型客户端（Claude Code / Cursor / Gemini CLI 等）通过全局一次配置的 MCP 端点跑通一轮多模型协作。
 
 **交付物**
-- `mcp/` 适配层：`factory.rs`（per-request 上下文）+ `server.rs` + `tools.rs`（6 工具）+ `resources.rs`（4 资源）
-- 统一信封 `alerts` 注入
-- `propose_subtasks` 的环检测
+- `mcp/` 适配层：`factory.rs`（per-request 上下文，支持 `project_token` 与 `dispatch_token`）+ `server.rs` + `tools.rs`（7 工具，含 `report_progress`）+ `resources.rs`（4 资源）
+- 统一信封 `alerts` 注入（含 `charter_changed` 与 `task_instruction_changed`）
+- `propose_subtasks` 的环检测与 `role_hint` / `scope_hint` 支持
 
 **验收标准**
-1. **MCP Inspector** 能列出全部 6 工具与 4 资源。
-2. **真实客户端回归**：Claude Code 与 Cursor 各完成一次完整闭环——读章程 → 抢任务 → 提交结果 → 触发下游解锁。
-3. **piggyback 验证**：人类改章程后，Agent 下一次任意调用返回 `alerts.charter_version` 已更新且 `charter_changed=true`。
+1. **MCP Inspector** 能列出全部 7 工具与 4 资源。
+2. **多模型闭环回归**：规划 Agent 提交设计并 `propose_subtasks` 拆解串并行步骤 → 人工复制节点派发地址给执行 Agent → 执行 Agent 经 MCP `report_progress` 上报过程并 `submit_result` → 自动解锁下游。
+3. **piggyback 验证**：人类改章程或编辑步骤提示词后，Agent 下一次任意调用返回 `alerts.charter_changed=true` / `alerts.task_instruction_changed=true`。
 4. **老客户端兼容**：仍发送 `initialize` 的老版客户端可正常握手（验证 V2）。
-5. **跨项目隔离**：A 项目的 token 访问 B 项目返回 404/403，不泄露存在性。
+5. **跨项目与旧令牌隔离**：A 项目 token 访问 B 项目返回 404/403；被轮换作废的 `dispatch_token` 调用 MCP 返回 `TOKEN_REVOKED`。
 
-**风险**：V1-V4 全部集中在本阶段，是整个项目**最不确定的一环**，建议此阶段开头先做 1-2 天的 rmcp API 探针（spike），再动手写完整实现。
+**风险**：V2 / V4 集中在本阶段，需用真实客户端做回归验证。
 
 ---
 
 ### Phase 3 — Web 工作台 + SSE｜1.5 周
 
-**目标**：人类能真正用起来——改章程、看 DAG、插话纠偏。
+**目标**：人类能真正用起来——改章程、看 DAG 流程图、节点编辑提示词、一键复制派发/换人重派、看过程上报并插话纠偏。
 
 **交付物**
 - `frontend/`（Preact + TS + esbuild + Tailwind CLI）+ `src/web/embed.rs`
-- 三栏布局：CharterEditor / TaskPipeline（SVG DAG 图）/ AgoraChat（引用回复树）
+- 三栏布局：CharterEditor / TaskPipeline（SVG DAG 流程图 + 节点抽屉）/ AgoraChat（引用回复树 + 过程日志筛选）
 - SSE：`GET /p/{id}/events`，事件类型 `TaskUpdated` / `MessagePosted` / `CharterUpdated`
 - 登录：admin token → HttpOnly Cookie
 
 **验收标准**
 1. 改章程 → 版本号自增 → 所有在线浏览器标签**毫秒级**同步（多标签实测）。
-2. `WAITING_HUMAN` 任务在 DAG 图上橙色高亮，点击跳转对应会话。
-3. 点击任意消息可引用回复，形成树状线程。
-4. `@Agent名称` 与 `#任务ID` 定向语法可用。
+2. DAG 流程图任意节点支持：① 编辑/补充步骤提示词（`human_prompt`）；② 一键复制节点派发地址与启动 Prompt（节点即时显示独占锁定状态）；③ 一键“生成新分享地址并结束原独占”；④ 实时展示 `report_progress` 过程时间线与已派发/最后活跃时长。
+3. `WAITING_HUMAN` 任务在 DAG 图上橙色高亮，点击跳转对应会话。
+4. 点击任意消息可引用回复，形成树状线程；`@Agent名称` 与 `#任务ID` 定向语法可用。
 5. 构建产物静态嵌入二进制，单文件启动后前端完整可用。
-6. 租约倒计时在浏览器端实时递减（由服务端时间戳校准，避免客户端时钟漂移）。
 
 **风险**：V7、V8 在本阶段验证。
 

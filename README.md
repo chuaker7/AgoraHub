@@ -55,13 +55,18 @@ curl http://127.0.0.1:8080/healthz
 2. **规则漂移与指令不一致**：多个 Agent 并行工作时，容易出现编码规范不统一、输出格式冲突或偏离项目核心目标的情况。
 3. **人机交互割裂**：人工无法在同一个上下文中随时审阅、插话纠偏、回答 Agent 的疑问，只能低效地在不同终端间复制粘贴。
 
-### 1.2 核心设计哲学：议事厅 + 虚拟 Sub-Agent 模式
-将外部独立的 Agent 抽象为连接到同一个“虚拟父级状态机”的**无状态执行节点（Worker）**，并与人类管理员共处同一议事空间：
+### 1.2 核心设计哲学：议事厅 + 多模型节点编排
+将外部独立的异构 Agent（如 Gemini 负责架构设计、MiniMax 负责编码、DeepSeek 负责测试/审查）抽象为连接到同一个“虚拟父级状态机”的**无状态执行节点（Worker）**，并与人类管理员共处同一议事空间：
 
-1. **统一入口（Project URL）**：用户在 Web 端创建项目并制定《项目章程》，系统生成带鉴权 Token 的唯一项目链接（如 `http://host:port/p/{project_id}?token=xxx`）。
-2. **章程置顶注入（Project Charter）**：所有接入的 Agent 均强制继承最新版项目章程作为最高优先级准则；人工修改章程后自动广播通知所有在线 Agent。
-3. **自主拉取与原子抢占（Pull & Lease Lock）**：Agent 接入后自动读取 DAG 任务流，通过数据库级租约锁原子认领 `READY` 状态的任务，杜绝重复劳动。
-4. **人机线程化会话（Threaded Messages）**：Agent 遇到歧义可发帖求助并挂起任务，人类可在 Web 端随时插话、引用回复（Reply）或 `@指定Agent` 下达定向指令。
+1. **双级入口（项目级规划 + 节点级派发）**：
+   * **项目级入口**：用户在 Web 端创建项目并制定《项目章程》，系统生成带鉴权 Token 的唯一项目链接（`/p/{project_id}/agent-guide?token=xxx`）。先交给设计模型阅读并产出设计文档与串并行 DAG 开发步骤。
+   * **节点级分享地址**：流程图中的任意 `READY` 步骤均可一键复制该节点的专属派发链接（`/p/{project_id}/t/{task_id}/guide?token={dispatch_token}`）与启动 Prompt，按模型特长定向交给指定 Agent 执行；内置该步骤上下文、前置成果、MCP 信息与极简 REST 兜底方式。
+2. **章程与步骤提示词双层治理**：所有接入的 Agent 强制继承最新版《项目章程》，同时人类可在流程图任意节点随时编辑/补充步骤提示词（`human_prompt`）；章程或步骤提示词变更后通过顺带通知（Piggyback）即时提醒对应 Agent。
+3. **独占锁定与人工强制换人（防重复执行 & 防脑裂）**：
+   * **定向派发独占**：节点复制派发地址后即进入独占锁定（`LOCKED` → `RUNNING`），不会被其他模型重复执行，且**一直保持独占直至提交完成或人工手动重派/释放**（避免长任务被误回收）。
+   * **一键换人重派**：人工点击“生成新分享地址并结束原独占”时，服务端递增 `lock_epoch` 并轮换 `dispatch_token`，旧链接立即作废；原 Agent 若滞后上报或提交，直接返回 `409 TOKEN_REVOKED`。
+   * **自由抢占兜底**：未定向派发的 `READY` 任务仍支持通过项目级入口由多个通用 Agent 基于数据库租约锁原子抢占（Pull）。
+4. **过程上报与人机线程化会话**：Agent 执行过程中通过 MCP（`report_progress`）持续上报进度与日志并在流程图实时呈现；遇到歧义可发帖求助并挂起任务，人类可在 Web 端随时插话、引用回复（Reply）或 `@指定Agent` 下达定向指令。
 
 ---
 
@@ -72,22 +77,27 @@ curl http://127.0.0.1:8080/healthz
 * **版本控制与变更广播**：每次人工编辑并保存章程时，`charter_version` 自动递增（`v1 -> v2`），系统通过 MCP 响应头/字段以及 SSE 推送实时提醒所有正在工作的 Agent 重新拉取最新规范。
 
 ### 2.2 串行与并行编排逻辑（DAG 引擎）
-系统内部将项目拆解为**任务节点（Task Node）**与**共享成果（Artifact）**，支持混合编排：
-* **并行阶段（Fan-out）**：前置依赖为空（`deps: []`）或依赖已全部完成（`DONE`）的多个任务处于 `READY` 状态。多个 Agent 可同时接入并分别认领不同任务，互不阻塞。
-* **串行阶段（Sequential / Fan-in）**：任务 C 声明 `deps: [Task_A, Task_B]`。在 A 和 B 均未回写结果前，C 处于 `BLOCKED` 状态；当最后一个前置任务回写完成时，引擎自动将 C 推进为 `READY`。
-* **动态拆解**：具备规划能力的“主控 Agent”或人类管理员可随时向 DAG 中动态追加新的串/并行任务节点。
+系统内部将项目拆解为**任务节点（Task Node）**与**共享成果（Artifact）**，支持“先设计 → 自动规划串并行步骤 → 边看边改边派发”的混合编排：
+* **规划即就绪**：设计模型调用 `propose_subtasks` 提交串并行步骤后，前置依赖为空（`deps: []`）的节点直接进入 `READY` 可派发状态，人工可直接在流程图上审阅、补充提示词并按节点派发；规划时可附带 `role_hint`（建议角色/模型特长）与 `scope_hint`（并行步骤负责的分支或目录边界，减少代码冲突）。
+* **并行阶段（Fan-out）**：前置依赖已全部完成（`DONE`）的多个任务同时处于 `READY` 状态，可分别复制节点链接交给不同模型并行开发，互不阻塞。
+* **串行阶段（Sequential / Fan-in）**：任务 C 声明 `deps: [Task_A, Task_B]`。在 A 和 B 均未回写结果前，C 处于 `BLOCKED` 状态；当最后一个前置任务回写完成时，引擎在同事务内自动将 C 推进为 `READY`。
+* **步骤级提示词热编辑**：人工可在任意节点编辑/补充 `human_prompt`（与设计模型生成的 `instruction` 分离，互不覆盖），每次保存递增 `instruction_version` 并提醒执行中的 Agent 拉取最新要求。
 
-### 2.3 防冲突机制（并发控制）
-为防止并发竞争与 Agent 意外掉线导致的死锁，系统实现基于 SQLite 事务的**租约锁（Lease-based Optimistic Lock）**：
-1. **原子抢占**：Agent 调用 `claim_task` 时，数据库执行单条原子更新：
-   ```sql
-   UPDATE tasks 
-   SET status = 'RUNNING', assignee = ?, lease_until = ? 
-   WHERE id = ? AND status = 'READY';
-   ```
-   若影响行数为 `0`，说明已被其他 Agent 抢占，接口返回冲突提示并自动推荐下一个 `READY` 任务。
-2. **心跳续期与超时释放**：Agent 认领后获得默认租约（如 10 分钟），长任务可通过 `heartbeat` 接口续期；若 Agent 崩溃失联，租约到期后后台巡检协程自动重置任务为 `READY`。
-3. **人工等待挂起（`WAITING_HUMAN`）**：当 Agent 向人工提问并挂起任务时，租约计时自动冻结，直到人类回复后再恢复执行。
+### 2.3 防冲突机制（节点级独占派发 + 租约锁双轨）
+针对“人工定向派发”与“通用池自由抢占”两种场景，分别提供确定性的防冲突控制：
+1. **定向派发独占与令牌轮换（默认主路径）**：
+   * 人工在流程图节点点击“复制分享地址”时，服务端签发唯一 `dispatch_token`、递增 `lock_epoch` 并将节点置为 `LOCKED`（Agent 首次接入/上报后转 `RUNNING`）。
+   * 节点被锁定后，其他模型既无法认领也无法重复执行；**该独占一直持续到提交完成，或人工点击“生成新分享地址并结束原独占”/“释放”**，不因长任务思考耗时而被自动超时回收。
+   * 人工换人重派时，新 `dispatch_token` 原子替换旧令牌且 `lock_epoch + 1`，原 Agent 持旧令牌的任何上报/提交一律拒绝（`409 TOKEN_REVOKED`），杜绝脑裂覆盖。
+2. **自由抢占原子锁（通用池模式）**：
+   * 未定向锁定的 `READY` 任务，仍允许接入项目级链接的 Agent 通过 `claim_task` 原子抢占：
+     ```sql
+     UPDATE tasks
+     SET status = 'RUNNING', assignee = ?, lease_until = ?
+     WHERE id = ? AND status = 'READY' AND dispatch_token IS NULL;
+     ```
+   * 自由抢占模式附带默认租约（如 10 分钟），可通过 `report_progress` 续期；超时失联后由后台巡检自动重置为 `READY`。
+3. **人工等待挂起（`WAITING_HUMAN`）**：当 Agent 向人工提问并挂起任务时，若为自由抢占模式则自动冻结剩余租约，待人类回复后恢复执行。
 
 ### 2.4 人机双向会话与引用回复（Threaded Chat）
 * **上下文绑定**：消息既可发在项目公共大厅（`task_id = NULL`），也可绑定到具体某个任务节点（`task_id = t1`），使讨论上下文高度聚焦。
@@ -98,39 +108,42 @@ curl http://127.0.0.1:8080/healthz
 
 ## 3. 双模接入协议设计（MCP + REST/Markdown）
 
-### 3.1 模式一：MCP 协议接入（Streamable HTTP / SSE）
-支持接入 Claude Code、Cursor 等原生支持 MCP 的客户端。用户在项目页一键复制生成的 MCP 配置 JSON 即可挂载。
+### 3.1 模式一：MCP 协议接入（Streamable HTTP，一次配置全项目复用）
+支持接入 Claude Code、Cursor、Gemini CLI 等原生支持 MCP 的客户端。客户端只需**全局配置一次**统一端点 `POST /mcp`（无需每换项目或节点重启重配），通过参数或请求头传入 `project_token` / `dispatch_token` 即可跨项目、跨节点协作：
 
 | MCP 原语类型 | 名称 / URI | 功能描述 |
 | :--- | :--- | :--- |
 | **Resource** | `agora://project/{id}/charter` | 读取最新版项目章程（Markdown）与当前版本号。 |
 | **Resource** | `agora://project/{id}/manifest` | 返回项目全局拓扑、任务 DAG 状态列表及已生成的成果摘要。 |
 | **Resource** | `agora://project/{id}/artifacts/{key}` | 读取上游 Agent 生成的具体文档、接口定义或代码片段。 |
-| **Resource** | `agora://project/{id}/messages` | 读取项目大厅或指定任务下的会话流与引用回复链。 |
+| **Resource** | `agora://project/{id}/messages` | 读取项目大厅或指定任务下的会话流、过程日志与引用回复链。 |
 | **Tool** | `list_available_tasks` | 查询当前处于 `READY` 状态、可被认领的任务清单。 |
-| **Tool** | `claim_task(task_id, agent_name)` | 原子锁定某个任务，返回详细指令与前置依赖的 Artifact 内容。 |
-| **Tool** | `submit_result(task_id, artifact_key, content)` | 回写工作成果，标记任务为 `DONE` 并自动解锁下游任务。 |
+| **Tool** | `claim_task(task_id, agent_name, dispatch_token?)` | 认领指定任务（支持凭 `dispatch_token` 激活定向派发节点或原子抢占 `READY` 节点），返回最新指令、人工补充提示词与前置 Artifact。 |
+| **Tool** | `report_progress(task_id, summary, progress_pct?, detail?, dispatch_token?)` | 结构化上报执行过程与阶段日志（自动写入 `PROGRESS` 事件流，并顺带刷新活跃时间/续期租约）。 |
+| **Tool** | `submit_result(task_id, artifact_key, content, dispatch_token?)` | 回写工作成果（校验 `dispatch_token` / `lock_epoch`），标记任务为 `DONE` 并自动解锁下游任务。 |
 | **Tool** | `post_message(content, task_id?, reply_to_id?, need_human?)` | 发送协作消息、引用回复某条会话，或向人类发起提问并挂起任务。 |
-| **Tool** | `poll_updates(last_msg_id, charter_ver)` | 轻量级轮询人类新消息、针对本 Agent 的回复及章程版本变更。 |
-| **Tool** | `propose_subtasks(tasks_json)` | 允许具备规划能力的 Agent 动态拆解并追加新的串/并行任务节点。 |
+| **Tool** | `poll_updates(last_msg_id, charter_ver, task_id?, instruction_ver?)` | 轻量级轮询人类新消息、章程版本变更及当前步骤提示词变更。 |
+| **Tool** | `propose_subtasks(tasks_json)` | 允许设计/主控 Agent 动态拆解并追加新的串/并行任务节点（支持 `role_hint` 与 `scope_hint`，自动做环检测）。 |
 
-### 3.2 模式二：零配置链接接入（针对无 MCP 能力的 Agent）
-当直接把项目链接丢给普通聊天式 Agent 或自定义脚本时，访问 `GET /p/{project_id}/agent-guide?token=xxx` 会直接返回一份**自描述 Markdown 行动指南**，包含最新章程、未读人类消息、可认领任务清单以及标准 `curl` 认领/回写/发消息指令模板。
+### 3.2 模式二：零配置分享地址（项目级 + 节点级自描述指南 + 极简 REST 兜底）
+当直接把分享地址丢给任意模型或未配置 MCP 的 Agent 时：
+* **项目级指南**：`GET /p/{project_id}/agent-guide?token=xxx` — 返回项目章程、当前拓扑、MCP 接入配置片段以及极简 REST 调用模板，适合交给设计/规划模型。
+* **节点级指南**：`GET /p/{project_id}/t/{task_id}/guide?token={dispatch_token}` — 返回该节点的完整上下文（项目章程 + 原始步骤说明 + 人工补充提示词 + `scope_hint` + 上游前置 Artifact 内容 + MCP 工具调用指令 + 极简 REST `curl` 兜底指令 `/api/agent/tasks/{id}/progress` & `/submit`），让任意模型读完链接即可直接开干并上报过程。
 
 ---
 
 ## 4. Web 端三栏式工作台设计
 
-前端采用轻量级原生方案（Preact / Alpine.js + Tailwind CSS），构建后通过 `rust-embed` 编译进 Rust 单二进制文件中，并通过 **SSE (`GET /p/{id}/events`)** 实现毫秒级状态同步：
+前端采用轻量级原生方案（Preact + TypeScript + esbuild + 构建期 Tailwind CSS），构建后通过 `rust-embed` 编译进 Rust 单二进制文件中，并通过 **SSE (`GET /p/{id}/events`)** 实现毫秒级状态同步：
 
 1. **左侧栏：项目章程（Charter Editor）**
-   * Markdown 实时编辑与预览，内置常用协作章程模板；
+   * Markdown 实时编辑与预览；一键复制项目级规划链接与全局 MCP 配置；
    * 点击**“发布并广播章程”**，版本号自增并实时通知所有在线 Agent。
-2. **中间栏：任务 DAG 流水线（Task Pipeline）**
-   * 展示串/并行任务拓扑、执行 Agent 标识、租约倒计时；
-   * 支持人工新建任务、编辑指令、驳回重跑；遇到 `WAITING_HUMAN`（橙色高亮）任务时可一键跳转至对应对话。
+2. **中间栏：任务 DAG 流程图（Task Pipeline）**
+   * 流程图形态展示串/并行拓扑、`role_hint` 角色标签、执行 Agent 标识、派发/活跃时长与最新过程上报摘要；
+   * **任意节点交互**：① 点击展开编辑/补充步骤提示词（`human_prompt`）；② 一键复制**节点派发地址 / 启动 Prompt**（自动独占锁定）；③ 一键**“换人重派（生成新地址并结束原独占）”**或手动释放；④ 查看该节点的完整 MCP 过程上报时间线；⑤ 遇到 `WAITING_HUMAN`（橙色高亮）节点一键跳转至对应对话。
 3. **右侧栏：议事厅会话流（Agora Live Chat）**
-   * 支持按“全部会话 / 待人工回复 / 指定任务”筛选；
+   * 支持按“全部会话 / 待人工回复 / 指定任务 / 过程日志”筛选；
    * 支持点击任意消息进行**引用回复（Reply）**，以及通过 `@Agent名称` 或 `#任务ID` 发送定向指令。
 
 ---
@@ -172,46 +185,55 @@ CREATE TABLE projects (
     updated_at INTEGER NOT NULL
 );
 
--- 2. 任务节点表（支持串并行 DAG 与人工挂起）
+-- 2. 任务节点表（支持串并行 DAG、节点级独占派发、提示词版本与人工挂起）
 CREATE TABLE tasks (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL REFERENCES projects(id),
     title TEXT NOT NULL,
-    instruction TEXT NOT NULL,
+    instruction TEXT NOT NULL,                  -- 原始步骤说明
+    human_prompt TEXT NOT NULL DEFAULT '',      -- 人工补充提示词（与 instruction 分离）
+    instruction_version INTEGER NOT NULL DEFAULT 1, -- 提示词版本号
     deps_json TEXT NOT NULL,                    -- 前置依赖 task_id 数组，如 '["t1", "t2"]'
-    status TEXT NOT NULL,                       -- 'BLOCKED' | 'READY' | 'RUNNING' | 'WAITING_HUMAN' | 'DONE' | 'FAILED'
-    assignee TEXT,                              -- 当前认领的 Agent 标识
-    lease_until INTEGER,                        -- 租约过期时间戳
+    status TEXT NOT NULL,                       -- 'BLOCKED' | 'READY' | 'LOCKED' | 'RUNNING' | 'WAITING_HUMAN' | 'DONE' | 'FAILED'
+    assignee TEXT,                              -- 当前认领/执行的 Agent 标识
+    dispatch_token TEXT UNIQUE,                 -- 节点级独占派发令牌（换人重派时轮换）
+    lock_epoch INTEGER NOT NULL DEFAULT 0,      -- 独占代次（防旧令牌脑裂覆盖）
+    dispatched_at INTEGER,                      -- 定向派发时间戳
+    role_hint TEXT,                             -- 建议角色/模型专长（如 design / backend）
+    scope_hint TEXT,                            -- 并行步骤代码边界（分支/目录）
+    lease_until INTEGER,                        -- 自由抢占租约过期时间戳（定向派发为 NULL）
     output_artifact_key TEXT,                   -- 产出的成果标识
     updated_at INTEGER NOT NULL
 );
 
--- 3. 共享成果库（Blackboard Artifacts）
+-- 3. 共享成果库（Blackboard Artifacts，支持多版本）
 CREATE TABLE artifacts (
-    id TEXT PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     project_id TEXT NOT NULL REFERENCES projects(id),
     task_id TEXT REFERENCES tasks(id),
     artifact_key TEXT NOT NULL,                 -- 成果唯一键，如 'api_spec_v1'
     content TEXT NOT NULL,                      -- Markdown / JSON / 代码内容
     version INTEGER NOT NULL DEFAULT 1,
     created_at INTEGER NOT NULL,
-    UNIQUE(project_id, artifact_key)
+    UNIQUE(project_id, artifact_key, version)
 );
 
--- 4. 人机协同会话表（支持线程化引用回复）
+-- 4. 人机协同会话与过程日志表（支持线程化引用回复与 PROGRESS 过程上报）
 CREATE TABLE messages (
-    id TEXT PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     project_id TEXT NOT NULL REFERENCES projects(id),
     task_id TEXT REFERENCES tasks(id),          -- 可选：绑定到具体任务线程
-    reply_to_id TEXT REFERENCES messages(id),   -- 引用回复的目标消息 ID
+    reply_to_id INTEGER REFERENCES messages(id),-- 引用回复的目标消息 ID
     sender_type TEXT NOT NULL,                  -- 'HUMAN' | 'AGENT' | 'SYSTEM'
-    sender_name TEXT NOT NULL,                  -- 如 'Admin' 或 'Claude-Coder-01'
-    msg_type TEXT NOT NULL,                     -- 'CHAT' | 'QUESTION' | 'DIRECTIVE' | 'CHARTER_UPDATE'
+    sender_name TEXT NOT NULL,                  -- 如 'Admin' 或 'Gemini-Designer'
+    msg_type TEXT NOT NULL,                     -- 'CHAT' | 'QUESTION' | 'DIRECTIVE' | 'CHARTER_UPDATE' | 'PROGRESS'
     content TEXT NOT NULL,
     is_resolved BOOLEAN NOT NULL DEFAULT 0,     -- 针对 QUESTION 类型，标记是否已解决
     created_at INTEGER NOT NULL
 );
 ```
+
+> 完整落地 DDL（含 `charter_revisions` / `agents` / `agent_cursors` 表与索引）以 [migrations/0001_init.sql](migrations/0001_init.sql) 为准。
 
 ---
 
