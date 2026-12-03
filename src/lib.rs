@@ -8,9 +8,11 @@
 pub mod api;
 pub mod config;
 pub mod db;
+pub mod domain;
 pub mod error;
 pub mod mcp;
 pub mod repo;
+pub mod service;
 pub mod state;
 
 pub use config::Config;

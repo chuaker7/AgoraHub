@@ -23,8 +23,17 @@ pub enum AppError {
     #[error("未授权：{0}")]
     Unauthorized(String),
 
+    #[error("禁止访问：{0}")]
+    Forbidden(String),
+
+    #[error("请求参数错误：{0}")]
+    BadRequest(String),
+
     #[error("冲突：{0}")]
     Conflict(String),
+
+    #[error("独占令牌已失效：{0}")]
+    TokenRevoked(String),
 
     #[error("配置错误：{0}")]
     Config(#[from] crate::config::ConfigError),
@@ -42,8 +51,9 @@ impl AppError {
             }
             AppError::NotFound(_) => StatusCode::NOT_FOUND,
             AppError::Unauthorized(_) => StatusCode::UNAUTHORIZED,
-            AppError::Conflict(_) => StatusCode::CONFLICT,
-            AppError::Config(_) => StatusCode::BAD_REQUEST,
+            AppError::Forbidden(_) => StatusCode::FORBIDDEN,
+            AppError::BadRequest(_) | AppError::Config(_) => StatusCode::BAD_REQUEST,
+            AppError::Conflict(_) | AppError::TokenRevoked(_) => StatusCode::CONFLICT,
         }
     }
 
@@ -54,7 +64,10 @@ impl AppError {
             AppError::Migration(_) => "migration_error",
             AppError::NotFound(_) => "not_found",
             AppError::Unauthorized(_) => "unauthorized",
+            AppError::Forbidden(_) => "forbidden",
+            AppError::BadRequest(_) => "bad_request",
             AppError::Conflict(_) => "conflict",
+            AppError::TokenRevoked(_) => "token_revoked",
             AppError::Config(_) => "config_error",
             AppError::Internal(_) => "internal_error",
         }
@@ -108,6 +121,19 @@ mod tests {
         assert_eq!(
             AppError::Conflict("x".into()).status(),
             StatusCode::CONFLICT
+        );
+        assert_eq!(
+            AppError::TokenRevoked("x".into()).status(),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(AppError::TokenRevoked("x".into()).code(), "token_revoked");
+        assert_eq!(
+            AppError::BadRequest("x".into()).status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            AppError::Forbidden("x".into()).status(),
+            StatusCode::FORBIDDEN
         );
         assert_eq!(
             AppError::Internal("x".into()).status(),

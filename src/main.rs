@@ -39,6 +39,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let db_display = config.db_path.display().to_string();
     let admin_token = config.admin_token.clone();
     let state = AppState::new(pool, std::sync::Arc::new(config));
+    let reaper_handle = agorahub::service::lease::spawn_reaper(state.clone());
 
     let app = api::router(state);
     let listener = TcpListener::bind(bind).await?;
@@ -62,6 +63,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .with_graceful_shutdown(shutdown_signal())
         .await?;
 
+    reaper_handle.abort();
     tracing::info!("AgoraHub 已优雅退出");
     Ok(())
 }
