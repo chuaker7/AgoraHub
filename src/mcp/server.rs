@@ -520,6 +520,9 @@ impl AgoraServer {
                 role_hint: t.role_hint,
                 scope_hint: t.scope_hint,
                 priority: t.priority,
+                insert_before: None,
+                insert_after: None,
+                rewire_downstream: false,
             })
             .collect();
 

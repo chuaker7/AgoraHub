@@ -15,7 +15,7 @@ use crate::state::AppState;
 #[derive(Deserialize)]
 #[serde(untagged)]
 pub enum CreateTasksReq {
-    Single(NewTaskInput),
+    Single(Box<NewTaskInput>),
     Batch { tasks: Vec<NewTaskInput> },
 }
 
@@ -46,7 +46,7 @@ pub async fn create_tasks(
 ) -> AppResult<(StatusCode, Json<Value>)> {
     require_admin(&headers, &state)?;
     let created = match req {
-        CreateTasksReq::Single(item) => vec![dag::create_task(&state, &project_id, item).await?],
+        CreateTasksReq::Single(item) => vec![dag::create_task(&state, &project_id, *item).await?],
         CreateTasksReq::Batch { tasks } => {
             dag::propose_subtasks(&state, &project_id, tasks).await?
         }
@@ -67,6 +67,23 @@ pub async fn update_task_prompt(
     require_admin(&headers, &state)?;
     let updated = dispatch::update_task_prompt(&state, &project_id, &task_id, req).await?;
     Ok(Json(json!({ "ok": true, "data": updated })))
+}
+
+/// `DELETE /api/projects/{id}/tasks/{task_id}` — 删除步骤节点并自动桥接上下游依赖。
+pub async fn delete_task(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((project_id, task_id)): Path<(String, String)>,
+) -> AppResult<Json<Value>> {
+    require_admin(&headers, &state)?;
+    let updated_task_ids = dag::delete_task(&state, &project_id, &task_id).await?;
+    Ok(Json(json!({
+        "ok": true,
+        "data": {
+            "deleted_task_id": task_id,
+            "updated_task_ids": updated_task_ids,
+        }
+    })))
 }
 
 /// `POST /api/projects/{id}/tasks/{task_id}/dispatch` — 节点级独占派发 / 换人重派（轮换令牌）。

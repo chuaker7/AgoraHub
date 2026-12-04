@@ -44,7 +44,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/api/projects/{id}/tasks/{task_id}",
-            patch(tasks::update_task_prompt),
+            patch(tasks::update_task_prompt).delete(tasks::delete_task),
         )
         .route(
             "/api/projects/{id}/tasks/{task_id}/dispatch",

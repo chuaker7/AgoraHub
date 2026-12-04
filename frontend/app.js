@@ -10,6 +10,7 @@ let chatFilter = "all";
 let replyToMsg = null;
 let eventSource = null;
 let sseConnected = false;
+let dagZoom = 1;
 
 function showToast(text) {
   const el = document.getElementById("toast");
@@ -288,10 +289,12 @@ function renderDag() {
   const board = document.getElementById("dagBoard");
   const svg = document.getElementById("dagSvg");
   const emptyBox = document.getElementById("emptyDagBox");
+  const spacer = document.getElementById("dagZoomSpacer");
   board.querySelectorAll(".stage-col").forEach((n) => n.remove());
 
   if (!activeProject || tasks.length === 0) {
     emptyBox.style.display = activeProject ? "flex" : "none";
+    if (spacer) spacer.style.display = "none";
     board.style.display = "none";
     if (activeProject) {
       document.getElementById("emptyProjectTitle").textContent = `${activeProject.name}`;
@@ -302,6 +305,7 @@ function renderDag() {
   }
 
   emptyBox.style.display = "none";
+  if (spacer) spacer.style.display = "block";
   board.style.display = "flex";
 
   const staged = computeStages(tasks);
@@ -392,13 +396,44 @@ function renderDag() {
     board.appendChild(col);
   }
 
-  requestAnimationFrame(() => drawEdges(board, svg));
+  requestAnimationFrame(() => {
+    applyDagZoom(dagZoom);
+    drawEdges(board, svg);
+  });
   updateStats();
+}
+
+function applyDagZoom(nextZoom) {
+  dagZoom = Math.min(1.5, Math.max(0.4, Math.round(nextZoom * 100) / 100));
+  const layer = document.getElementById("dagZoomLayer");
+  const spacer = document.getElementById("dagZoomSpacer");
+  const board = document.getElementById("dagBoard");
+  const zoomLabel = document.getElementById("zoomVal");
+
+  if (zoomLabel) zoomLabel.textContent = `${Math.round(dagZoom * 100)}%`;
+  if (!layer || !spacer || !board || !tasks.length) return;
+
+  layer.style.transform = `scale(${dagZoom})`;
+  spacer.style.width = `${Math.ceil(board.scrollWidth * dagZoom)}px`;
+  spacer.style.height = `${Math.ceil(board.scrollHeight * dagZoom)}px`;
+}
+
+function fitDagToView() {
+  const wrap = document.getElementById("dagWrap");
+  const board = document.getElementById("dagBoard");
+  if (!wrap || !board || !tasks.length) return;
+  const availW = Math.max(200, wrap.clientWidth - 48);
+  const availH = Math.max(200, wrap.clientHeight - 48);
+  const ratio = Math.min(1, availW / board.scrollWidth, availH / board.scrollHeight);
+  applyDagZoom(ratio);
+  drawEdges(board, document.getElementById("dagSvg"));
+  wrap.scrollTo({ left: 0, top: 0, behavior: "smooth" });
 }
 
 function drawEdges(board, svg) {
   if (!tasks.length) return;
   const boardRect = board.getBoundingClientRect();
+  const scale = dagZoom || 1;
   svg.setAttribute("width", board.scrollWidth);
   svg.setAttribute("height", board.scrollHeight);
   svg.innerHTML = "";
@@ -407,15 +442,15 @@ function drawEdges(board, svg) {
     const toEl = board.querySelector(`[data-id="${CSS.escape(t.id)}"]`);
     if (!toEl) return;
     const toRect = toEl.getBoundingClientRect();
-    const x2 = toRect.left - boardRect.left;
-    const y2 = toRect.top - boardRect.top + toRect.height / 2;
+    const x2 = (toRect.left - boardRect.left) / scale;
+    const y2 = (toRect.top - boardRect.top + toRect.height / 2) / scale;
 
     (t.deps || []).forEach((depId) => {
       const fromEl = board.querySelector(`[data-id="${CSS.escape(depId)}"]`);
       if (!fromEl) return;
       const fromRect = fromEl.getBoundingClientRect();
-      const x1 = fromRect.right - boardRect.left;
-      const y1 = fromRect.top - boardRect.top + fromRect.height / 2;
+      const x1 = (fromRect.right - boardRect.left) / scale;
+      const y1 = (fromRect.top - boardRect.top + fromRect.height / 2) / scale;
       const mx = (x1 + x2) / 2;
 
       const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
@@ -517,6 +552,12 @@ function renderDrawer(t) {
     actions.innerHTML = `<button class="btn btn-primary btn-sm" id="actRotate">转为独占重派</button>`;
     document.getElementById("actRotate").onclick = () => dispatchTask(t.id, true);
   }
+
+  document.getElementById("btnDrawerInsertBefore").onclick = () =>
+    openNewTaskModal("before", t.id);
+  document.getElementById("btnDrawerInsertAfter").onclick = () =>
+    openNewTaskModal("after_serial", t.id);
+  document.getElementById("btnDrawerDeleteTask").onclick = () => deleteTask(t.id);
 
   document.getElementById("drawerInstVer").textContent = `PROMPT V${t.instruction_version}`;
   document.getElementById("drawerInstruction").textContent = t.instruction;
@@ -679,7 +720,35 @@ document.getElementById("btnCreateProject").onclick = async () => {
   }
 };
 
-function openNewTaskModal() {
+async function deleteTask(taskId) {
+  if (!activeProject) return;
+  if (!window.confirm(`确认删除步骤 ${taskId}？\n删除后，原依赖该步骤的下游任务会自动桥接到它的前置依赖。`)) {
+    return;
+  }
+  try {
+    await apiFetch(
+      `/api/projects/${activeProject.id}/tasks/${encodeURIComponent(taskId)}`,
+      { method: "DELETE" }
+    );
+    if (selectedTaskId === taskId) {
+      selectedTaskId = null;
+      document.getElementById("nodeDrawer").classList.remove("open");
+    }
+    await refreshActiveProjectData();
+    showToast(`已删除步骤 ${taskId} 并重新桥接依赖`);
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+function syncNewTaskPositionUI() {
+  const pos = document.getElementById("newTaskPosition").value;
+  const isManual = pos === "manual";
+  document.getElementById("newTaskDepsWrap").style.display = isManual ? "block" : "none";
+  document.getElementById("newTaskAnchorWrap").style.display = isManual ? "none" : "block";
+}
+
+function openNewTaskModal(presetPosition = "manual", presetAnchorId = "") {
   if (!activeProject) return showToast("请先创建或选择项目");
   document.getElementById("newTaskId").value = "";
   document.getElementById("newTaskTitle").value = "";
@@ -687,10 +756,28 @@ function openNewTaskModal() {
   document.getElementById("newTaskDeps").value = "";
   document.getElementById("newTaskRole").value = "";
   document.getElementById("newTaskScope").value = "";
+
+  const anchorSel = document.getElementById("newTaskAnchor");
+  anchorSel.innerHTML = tasks.length
+    ? tasks
+        .map(
+          (t) =>
+            `<option value="${escHtml(t.id)}">${escHtml(t.id)} · ${escHtml(t.title)} (${escHtml(t.status)})</option>`
+        )
+        .join("")
+    : `<option value="">暂无基准步骤</option>`;
+
+  const posSel = document.getElementById("newTaskPosition");
+  posSel.value = tasks.length && presetPosition ? presetPosition : "manual";
+  if (presetAnchorId && tasks.some((t) => t.id === presetAnchorId)) {
+    anchorSel.value = presetAnchorId;
+  }
+  syncNewTaskPositionUI();
   document.getElementById("newTaskModal").classList.add("open");
 }
-document.getElementById("btnOpenNewTask").onclick = openNewTaskModal;
-document.getElementById("btnEmptyNewTask").onclick = openNewTaskModal;
+document.getElementById("newTaskPosition").onchange = syncNewTaskPositionUI;
+document.getElementById("btnOpenNewTask").onclick = () => openNewTaskModal("manual", "");
+document.getElementById("btnEmptyNewTask").onclick = () => openNewTaskModal("manual", "");
 document.getElementById("btnCloseNewTask").onclick = () =>
   document.getElementById("newTaskModal").classList.remove("open");
 document.getElementById("btnCancelNewTask").onclick = () =>
@@ -700,29 +787,45 @@ document.getElementById("btnCreateTask").onclick = async () => {
   const title = document.getElementById("newTaskTitle").value.trim();
   const instruction = document.getElementById("newTaskInstruction").value.trim();
   const idRaw = document.getElementById("newTaskId").value.trim();
+  const pos = document.getElementById("newTaskPosition").value;
+  const anchorId = document.getElementById("newTaskAnchor").value;
   const depsRaw = document.getElementById("newTaskDeps").value.trim();
   const role_hint = document.getElementById("newTaskRole").value.trim() || null;
   const scope_hint = document.getElementById("newTaskScope").value.trim() || null;
 
   if (!title) return showToast("请输入步骤标题");
-  const deps = depsRaw
-    ? depsRaw
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean)
-    : [];
+  if (pos !== "manual" && !anchorId) return showToast("请选择基准步骤");
+
+  const payload = {
+    id: idRaw || null,
+    title,
+    instruction: instruction || title,
+    deps: [],
+    role_hint,
+    scope_hint,
+  };
+
+  if (pos === "manual") {
+    payload.deps = depsRaw
+      ? depsRaw
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : [];
+  } else if (pos === "before") {
+    payload.insert_before = anchorId;
+  } else if (pos === "after_serial") {
+    payload.insert_after = anchorId;
+    payload.rewire_downstream = true;
+  } else if (pos === "after_parallel") {
+    payload.insert_after = anchorId;
+    payload.rewire_downstream = false;
+  }
 
   try {
     await apiFetch(`/api/projects/${activeProject.id}/tasks`, {
       method: "POST",
-      body: JSON.stringify({
-        id: idRaw || null,
-        title,
-        instruction: instruction || title,
-        deps,
-        role_hint,
-        scope_hint,
-      }),
+      body: JSON.stringify(payload),
     });
     document.getElementById("newTaskModal").classList.remove("open");
     await refreshActiveProjectData();
@@ -831,8 +934,81 @@ document.getElementById("btnSendChat").onclick = async () => {
   }
 };
 
-window.addEventListener("resize", () =>
-  drawEdges(document.getElementById("dagBoard"), document.getElementById("dagSvg"))
-);
+// ---- 画布拖拽平移与缩放控制 ----
+(function setupDagPanAndZoom() {
+  const wrap = document.getElementById("dagWrap");
+  let isPanning = false;
+  let startX = 0;
+  let startY = 0;
+  let startScrollLeft = 0;
+  let startScrollTop = 0;
+  let spacePressed = false;
+
+  window.addEventListener("keydown", (e) => {
+    if (e.code === "Space" && !["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName)) {
+      spacePressed = true;
+    }
+  });
+  window.addEventListener("keyup", (e) => {
+    if (e.code === "Space") spacePressed = false;
+  });
+
+  wrap.addEventListener("mousedown", (e) => {
+    if (e.button !== 0) return;
+    if (e.target.closest("button, a, input, textarea, select")) return;
+    if (!spacePressed && e.target.closest(".task-card, .empty-dag-box")) return;
+    isPanning = true;
+    startX = e.clientX;
+    startY = e.clientY;
+    startScrollLeft = wrap.scrollLeft;
+    startScrollTop = wrap.scrollTop;
+    wrap.classList.add("dragging");
+    e.preventDefault();
+  });
+
+  window.addEventListener("mousemove", (e) => {
+    if (!isPanning) return;
+    wrap.scrollLeft = startScrollLeft - (e.clientX - startX);
+    wrap.scrollTop = startScrollTop - (e.clientY - startY);
+  });
+
+  window.addEventListener("mouseup", () => {
+    if (!isPanning) return;
+    isPanning = false;
+    wrap.classList.remove("dragging");
+  });
+
+  wrap.addEventListener(
+    "wheel",
+    (e) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        const delta = e.deltaY < 0 ? 0.1 : -0.1;
+        applyDagZoom(dagZoom + delta);
+        drawEdges(document.getElementById("dagBoard"), document.getElementById("dagSvg"));
+      }
+    },
+    { passive: false }
+  );
+
+  document.getElementById("btnZoomOut").onclick = () => {
+    applyDagZoom(dagZoom - 0.15);
+    drawEdges(document.getElementById("dagBoard"), document.getElementById("dagSvg"));
+  };
+  document.getElementById("btnZoomIn").onclick = () => {
+    applyDagZoom(dagZoom + 0.15);
+    drawEdges(document.getElementById("dagBoard"), document.getElementById("dagSvg"));
+  };
+  document.getElementById("zoomVal").onclick = () => {
+    applyDagZoom(1);
+    drawEdges(document.getElementById("dagBoard"), document.getElementById("dagSvg"));
+  };
+  document.getElementById("btnZoomFit").onclick = fitDagToView;
+})();
+
+window.addEventListener("resize", () => {
+  applyDagZoom(dagZoom);
+  drawEdges(document.getElementById("dagBoard"), document.getElementById("dagSvg"));
+});
 
 bootstrap();

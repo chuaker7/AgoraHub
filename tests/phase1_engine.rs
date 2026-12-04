@@ -571,3 +571,134 @@ async fn 环检测拒收与提示词热编辑alerts提醒() {
     assert_eq!(rep["alerts"]["task_instruction_changed"], true);
     assert_eq!(rep["alerts"]["task_instruction_version"], 2);
 }
+
+#[tokio::test]
+async fn 步骤前后插入与删除自动桥接依赖() {
+    let (app, _state, _clock, _dir) = setup_app_with_clock(6_000_000).await;
+    let (proj_id, _) = create_project(&app, "步骤编排项目", "章程").await;
+
+    // 1. 先创建初始链路：T1 -> T2
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/projects/{proj_id}/tasks"),
+        Some(ADMIN_TOKEN),
+        Some(json!({
+            "tasks": [
+                { "id": "T1", "title": "步骤1", "instruction": "1", "deps": [] },
+                { "id": "T2", "title": "步骤2", "instruction": "2", "deps": ["T1"] }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+
+    // 2. 在 T1 之前插入 T0：T0 应为 READY，T1 变为 BLOCKED 且依赖 ["T0"]
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/projects/{proj_id}/tasks"),
+        Some(ADMIN_TOKEN),
+        Some(json!({
+            "id": "T0",
+            "title": "前置步骤0",
+            "instruction": "0",
+            "insert_before": "T1"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+
+    // 3. 在 T1 之后串联插入 T1_5（rewire_downstream = true）：T1_5 依赖 ["T1"]，T2 改接依赖 ["T1_5"]
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/projects/{proj_id}/tasks"),
+        Some(ADMIN_TOKEN),
+        Some(json!({
+            "id": "T1_5",
+            "title": "串联插入步骤",
+            "instruction": "1.5",
+            "insert_after": "T1",
+            "rewire_downstream": true
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+
+    // 4. 在 T1 之后并行追加 T1_B（rewire_downstream = false）：T1_B 依赖 ["T1"]，T2 不受影响
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/projects/{proj_id}/tasks"),
+        Some(ADMIN_TOKEN),
+        Some(json!({
+            "id": "T1_B",
+            "title": "并行分支步骤",
+            "instruction": "1.b",
+            "insert_after": "T1",
+            "rewire_downstream": false
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+
+    let (_, list) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/projects/{proj_id}/tasks"),
+        Some(ADMIN_TOKEN),
+        None,
+    )
+    .await;
+    let tasks = list["data"]["tasks"].as_array().unwrap();
+    let find = |id: &str| tasks.iter().find(|t| t["id"] == id).unwrap();
+    assert_eq!(find("T0")["status"], "READY");
+    assert_eq!(find("T1")["status"], "BLOCKED");
+    assert_eq!(find("T1")["deps"], json!(["T0"]));
+    assert_eq!(find("T1_5")["deps"], json!(["T1"]));
+    assert_eq!(find("T1_B")["deps"], json!(["T1"]));
+    assert_eq!(find("T2")["deps"], json!(["T1_5"]));
+
+    // 5. 删除 T0 后，T1 应自动桥接为 deps=[] 并解锁为 READY
+    let (st, del_t0) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/projects/{proj_id}/tasks/T0"),
+        Some(ADMIN_TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "删除 T0 失败：{del_t0}");
+
+    // 6. 删除中间节点 T1_5 后，T2 应自动桥接回 deps=["T1"]
+    let (st, _) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/projects/{proj_id}/tasks/T1_5"),
+        Some(ADMIN_TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (_, list_after) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/projects/{proj_id}/tasks"),
+        Some(ADMIN_TOKEN),
+        None,
+    )
+    .await;
+    let tasks_after = list_after["data"]["tasks"].as_array().unwrap();
+    assert!(
+        !tasks_after
+            .iter()
+            .any(|t| t["id"] == "T0" || t["id"] == "T1_5")
+    );
+    let t1_after = tasks_after.iter().find(|t| t["id"] == "T1").unwrap();
+    let t2_after = tasks_after.iter().find(|t| t["id"] == "T2").unwrap();
+    assert_eq!(t1_after["status"], "READY");
+    assert_eq!(t1_after["deps"], json!([]));
+    assert_eq!(t2_after["deps"], json!(["T1"]));
+}

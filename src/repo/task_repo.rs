@@ -67,45 +67,54 @@ impl TryFrom<TaskRow> for Task {
     }
 }
 
+/// 在给定事务内插入单个任务节点。
+pub async fn insert_task_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    task: &Task,
+) -> Result<(), sqlx::Error> {
+    let deps_json =
+        serde_json::to_string(&task.deps).map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
+    sqlx::query(
+        "INSERT INTO tasks (
+            id, project_id, title, instruction, human_prompt, instruction_version,
+            deps_json, status, assignee, dispatch_token, lock_epoch, dispatched_at,
+            role_hint, scope_hint, priority, lease_until, lease_remaining, lease_paused_at,
+            attempts, fail_reason, output_artifact_key, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&task.id)
+    .bind(&task.project_id)
+    .bind(&task.title)
+    .bind(&task.instruction)
+    .bind(&task.human_prompt)
+    .bind(task.instruction_version)
+    .bind(deps_json)
+    .bind(task.status.as_str())
+    .bind(&task.assignee)
+    .bind(&task.dispatch_token)
+    .bind(task.lock_epoch)
+    .bind(task.dispatched_at)
+    .bind(&task.role_hint)
+    .bind(&task.scope_hint)
+    .bind(task.priority)
+    .bind(task.lease_until)
+    .bind(task.lease_remaining)
+    .bind(task.lease_paused_at)
+    .bind(task.attempts)
+    .bind(&task.fail_reason)
+    .bind(&task.output_artifact_key)
+    .bind(task.created_at)
+    .bind(task.updated_at)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 /// 在单事务内批量插入任务节点。
 pub async fn insert_tasks(pool: &SqlitePool, tasks: &[Task]) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
     for task in tasks {
-        let deps_json =
-            serde_json::to_string(&task.deps).map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
-        sqlx::query(
-            "INSERT INTO tasks (
-                id, project_id, title, instruction, human_prompt, instruction_version,
-                deps_json, status, assignee, dispatch_token, lock_epoch, dispatched_at,
-                role_hint, scope_hint, priority, lease_until, lease_remaining, lease_paused_at,
-                attempts, fail_reason, output_artifact_key, created_at, updated_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(&task.id)
-        .bind(&task.project_id)
-        .bind(&task.title)
-        .bind(&task.instruction)
-        .bind(&task.human_prompt)
-        .bind(task.instruction_version)
-        .bind(deps_json)
-        .bind(task.status.as_str())
-        .bind(&task.assignee)
-        .bind(&task.dispatch_token)
-        .bind(task.lock_epoch)
-        .bind(task.dispatched_at)
-        .bind(&task.role_hint)
-        .bind(&task.scope_hint)
-        .bind(task.priority)
-        .bind(task.lease_until)
-        .bind(task.lease_remaining)
-        .bind(task.lease_paused_at)
-        .bind(task.attempts)
-        .bind(&task.fail_reason)
-        .bind(&task.output_artifact_key)
-        .bind(task.created_at)
-        .bind(task.updated_at)
-        .execute(&mut *tx)
-        .await?;
+        insert_task_tx(&mut tx, task).await?;
     }
     tx.commit().await?;
     Ok(())
@@ -553,4 +562,57 @@ pub async fn reclaim_expired_leases(
 
     tx.commit().await?;
     Ok(expired)
+}
+
+/// 在事务内更新任务的依赖数组与可选状态。
+pub async fn update_deps_and_status_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    project_id: &str,
+    task_id: &str,
+    deps: &[String],
+    new_status: Option<TaskStatus>,
+    now: i64,
+) -> Result<(), sqlx::Error> {
+    let deps_json = serde_json::to_string(deps).map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
+    if let Some(status) = new_status {
+        sqlx::query(
+            "UPDATE tasks
+             SET deps_json = ?, status = ?, updated_at = ?
+             WHERE id = ? AND project_id = ?",
+        )
+        .bind(deps_json)
+        .bind(status.as_str())
+        .bind(now)
+        .bind(task_id)
+        .bind(project_id)
+        .execute(&mut **tx)
+        .await?;
+    } else {
+        sqlx::query(
+            "UPDATE tasks
+             SET deps_json = ?, updated_at = ?
+             WHERE id = ? AND project_id = ?",
+        )
+        .bind(deps_json)
+        .bind(now)
+        .bind(task_id)
+        .bind(project_id)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+
+/// 在事务内删除指定任务节点。
+pub async fn delete_task_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    project_id: &str,
+    task_id: &str,
+) -> Result<bool, sqlx::Error> {
+    let res = sqlx::query("DELETE FROM tasks WHERE id = ? AND project_id = ?")
+        .bind(task_id)
+        .bind(project_id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(res.rows_affected() == 1)
 }

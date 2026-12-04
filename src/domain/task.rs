@@ -94,6 +94,15 @@ pub struct NewTaskInput {
     pub scope_hint: Option<String>,
     #[serde(default)]
     pub priority: i64,
+    /// 可选：在指定步骤之前插入（新步骤继承目标步骤的 deps，目标步骤改为依赖新步骤）。
+    #[serde(default)]
+    pub insert_before: Option<String>,
+    /// 可选：在指定步骤之后插入（新步骤依赖目标步骤）。
+    #[serde(default)]
+    pub insert_after: Option<String>,
+    /// 与 `insert_after` 配合：`true` 时把原依赖目标步骤的下游改接到新步骤（串联插入）；`false` 时作并行分支。
+    #[serde(default)]
+    pub rewire_downstream: bool,
 }
 
 /// 人工编辑/补充步骤提示词的输入。
